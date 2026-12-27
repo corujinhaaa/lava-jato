@@ -1,0 +1,6 @@
+{
+  "name": "Brilho Urbano — Gestão de Lava Jato",
+  "description": "Aplicativo para lava jato com controle de agendamentos, cadastro de clientes, cartão de fidelidade digital, clube de parceiros, 3 planos mensais e notificações via WhatsApp por proximidade de 1000 metros.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

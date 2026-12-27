@@ -1,0 +1,2006 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useEffect, useRef, useState } from 'react';
+import {
+  Award,
+  CalendarDays,
+  CalendarPlus,
+  Car,
+  CreditCard,
+  Database,
+  Download,
+  FileText,
+  LayoutDashboard,
+  LayoutGrid,
+  MessageCircle,
+  QrCode,
+  Radar,
+  ShieldCheck,
+  Sparkles,
+  UserCircle2,
+  Users,
+  Wallet,
+  X,
+} from 'lucide-react';
+import { AppointmentsView } from './components/AppointmentsView';
+import { CustomerPortalView } from './components/CustomerPortalView';
+import { CustomersView } from './components/CustomersView';
+import { DashboardView } from './components/DashboardView';
+import { FinanceView } from './components/FinanceView';
+import { LoyaltyPartnersView } from './components/LoyaltyPartnersView';
+import { PlansView } from './components/PlansView';
+import { ProximityWhatsAppView } from './components/ProximityWhatsAppView';
+import { LoyaltyScannerModal } from './components/LoyaltyScannerModal';
+import { ReceiptModal } from './components/ReceiptModal';
+import { PrintableLoyaltyCardModal } from './components/ScannableLoyaltyCard';
+import { AnimatedOwlLogo } from './components/ui/AnimatedOwlLogo';
+import { UberView } from './components/UberView';
+import { VehicleCategoriesView } from './components/VehicleCategoriesView';
+import {
+  WalkInServicesView,
+  type WalkInOrderPayload,
+} from './components/WalkInServicesView';
+import { createSeedData, getDefaultBreakdownForService } from './data/seed';
+import type {
+  AppData,
+  Appointment,
+  AppointmentStatus,
+  AppViewMode,
+  Customer,
+  ExtraService,
+  FinancialEntry,
+  FinancialSettings,
+  LoyaltySettings,
+  NavSection,
+  NotificationLog,
+  NotificationType,
+  PartnerOffer,
+  PlanTierId,
+  ProximityConfig,
+  ScreenThemeId,
+  ServiceReceipt,
+  SubscriptionPlan,
+} from './types/lavajato';
+import {
+  buildBirthdayCouponCode,
+  buildBirthdayMessage,
+  buildWhatsAppUrl,
+  formatTodayISO,
+  interpolateTemplate,
+  isCooldownActive,
+  makeId,
+  playSoftAlertChime,
+  vectorDistanceMeters,
+} from './utils/geo';
+import {
+  getPlanRankInfo,
+  getScreenThemePalette,
+  sortPlansByPriority,
+} from './utils/plans';
+import {
+  inferVehicleCategory,
+  resolveCustomerVehicleCategory,
+} from './utils/vehicles';
+
+const STORAGE_KEY = 'brilho_urbano_lavajato_v2';
+
+interface ToastItem {
+  id: string;
+  title: string;
+  message: string;
+  whatsappUrl?: string;
+  viewCustomerId?: string;
+  receiptAppointmentId?: string;
+  qrCardCustomerId?: string;
+}
+
+const NAV_ITEMS: Array<{
+  id: NavSection;
+  label: string;
+  shortLabel: string;
+  icon: typeof LayoutDashboard;
+}> = [
+  { id: 'dashboard', label: 'Visão geral', shortLabel: 'Início', icon: LayoutDashboard },
+  { id: 'agendamentos', label: 'Agendamentos', shortLabel: 'Agenda', icon: CalendarDays },
+  { id: 'avulso', label: 'Avulso & Extras', shortLabel: 'Avulso', icon: Sparkles },
+  { id: 'categorias', label: 'Categorias de Carros', shortLabel: 'Carros', icon: LayoutGrid },
+  { id: 'uber', label: 'Uber', shortLabel: 'Uber', icon: Car },
+  { id: 'clientes', label: 'Clientes', shortLabel: 'Clientes', icon: Users },
+  { id: 'fidelidade', label: 'Fidelidade & Parceiros', shortLabel: 'Clube', icon: Award },
+  { id: 'planos', label: 'Planos & Patentes', shortLabel: 'Planos', icon: CreditCard },
+  { id: 'financeiro', label: 'Financeiro', shortLabel: 'Caixa', icon: Wallet },
+  { id: 'proximidade', label: 'Radar 1000 m', shortLabel: 'Radar', icon: Radar },
+];
+
+/** Normalizes older cached payloads so newly added rank/color/notification fields always exist */
+function hydrateAppData(raw: Partial<AppData> | null | undefined): AppData {
+  const seed = createSeedData();
+  if (!raw || !Array.isArray(raw.customers) || !Array.isArray(raw.plans)) {
+    return seed;
+  }
+
+  const mergedPlans: SubscriptionPlan[] = raw.plans.map((p) => {
+    const seedPlan = seed.plans.find((sp) => sp.id === p.id);
+    return {
+      ...(seedPlan ?? seed.plans[0]),
+      ...p,
+      colorKey: p.colorKey ?? seedPlan?.colorKey ?? 'sky',
+      rankTitle: p.rankTitle ?? seedPlan?.rankTitle ?? p.name,
+      priorityDescription: p.priorityDescription ?? seedPlan?.priorityDescription ?? '',
+      durationDays: p.durationDays ?? seedPlan?.durationDays ?? 30,
+      nonCumulativeRule:
+        p.nonCumulativeRule ??
+        seedPlan?.nonCumulativeRule ??
+        'Duração de 30 dias · Lavagens não acumulam de um dia para o outro',
+    };
+  });
+
+  const mergedAppointments: Appointment[] = (raw.appointments ?? seed.appointments).map((a) => ({
+    ...a,
+    bookingSource: a.bookingSource ?? 'clube',
+    priorityPlanId: a.priorityPlanId !== undefined ? a.priorityPlanId : undefined,
+  }));
+
+  const rawConfig = raw.proximityConfig ?? seed.proximityConfig;
+  const migratedConfig: ProximityConfig = {
+    ...seed.proximityConfig,
+    ...rawConfig,
+    shopName:
+      !rawConfig.shopName || rawConfig.shopName.toLowerCase().includes('brilho urbano')
+        ? 'Coruja Lava Jato'
+        : rawConfig.shopName,
+    razaoSocial:
+      rawConfig.razaoSocial ??
+      seed.proximityConfig.razaoSocial ??
+      'Coruja Lava Jato & Estética Automotiva LTDA',
+    cnpj: rawConfig.cnpj ?? seed.proximityConfig.cnpj ?? '00.000.000/0001-00',
+  };
+
+  const migratedCustomers: Customer[] = raw.customers.map((c) => {
+    const seedCust = seed.customers.find((sc) => sc.id === c.id);
+    return {
+      ...c,
+      vehicleCategory: c.vehicleCategory ?? inferVehicleCategory(c.vehicleModel),
+      birthDate: c.birthDate ?? seedCust?.birthDate,
+    };
+  });
+
+  const mergedTemplates = (() => {
+    const existing = Array.isArray(raw.templates) && raw.templates.length > 0 ? raw.templates : seed.templates;
+    const existingIds = new Set(existing.map((t) => t.id));
+    const missing = seed.templates.filter((t) => !existingIds.has(t.id));
+    return [...existing, ...missing];
+  })();
+
+  return {
+    ...seed,
+    ...raw,
+    customers: migratedCustomers,
+    proximityConfig: migratedConfig,
+    plans: mergedPlans,
+    templates: mergedTemplates,
+    appointments: mergedAppointments,
+    receipts: Array.isArray(raw.receipts) ? raw.receipts : seed.receipts,
+    extraServices: (() => {
+      if (!Array.isArray(raw.extraServices) || raw.extraServices.length === 0) {
+        return seed.extraServices;
+      }
+      const existingIds = new Set(raw.extraServices.map((e) => e.id));
+      const missingDefaults = seed.extraServices.filter(
+        (def) => !existingIds.has(def.id)
+      );
+      return [...missingDefaults, ...raw.extraServices];
+    })(),
+    financialEntries: Array.isArray(raw.financialEntries)
+      ? raw.financialEntries
+      : seed.financialEntries,
+    financialSettings: {
+      ...seed.financialSettings,
+      ...(raw.financialSettings ?? {}),
+      acceptedMethods: {
+        ...seed.financialSettings.acceptedMethods,
+        ...(raw.financialSettings?.acceptedMethods ?? {}),
+      },
+    },
+    activeScreenTheme: raw.activeScreenTheme ?? 'gestao',
+  };
+}
+
+function loadCachedData(): AppData {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      return hydrateAppData(JSON.parse(raw) as Partial<AppData>);
+    }
+  } catch {
+    // Fallback to clean seed
+  }
+  return createSeedData();
+}
+
+export default function App() {
+  const [data, setData] = useState<AppData>(loadCachedData);
+  const [appMode, setAppMode] = useState<AppViewMode>('adm');
+  const [activeSection, setActiveSection] = useState<NavSection>('dashboard');
+  const [portalCustomerId, setPortalCustomerId] = useState<string>(() => {
+    const initial = loadCachedData();
+    return initial.customers[0]?.id ?? '';
+  });
+  const [createApptModalOpen, setCreateApptModalOpen] = useState(false);
+  const [activeReceiptModal, setActiveReceiptModal] = useState<ServiceReceipt | null>(null);
+  const [activeQrCardCustomerId, setActiveQrCardCustomerId] = useState<string | null>(null);
+  const [scannerModalOpen, setScannerModalOpen] = useState(false);
+  const [toast, setToast] = useState<ToastItem | null>(null);
+  const [dbState, setDbState] = useState<'loading' | 'connected' | 'saving' | 'offline'>('loading');
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
+  const hydratedFromServerRef = useRef(false);
+
+  // Load persisted data from server database on mount
+  useEffect(() => {
+    let active = true;
+    fetch('/api/db')
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return (await res.json()) as {
+          initialized: boolean;
+          updatedAt: string | null;
+          data: Partial<AppData> | null;
+        };
+      })
+      .then((payload) => {
+        if (!active) return;
+        if (payload.initialized && payload.data) {
+          const hydrated = hydrateAppData(payload.data);
+          setData(hydrated);
+          setLastSavedAt(payload.updatedAt);
+          if (hydrated.customers[0]) {
+            setPortalCustomerId((prev) =>
+              hydrated.customers.some((c) => c.id === prev) ? prev : hydrated.customers[0].id
+            );
+          }
+          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(hydrated));
+        } else {
+          const initial = loadCachedData();
+          void fetch('/api/db', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ data: initial }),
+          })
+            .then((r) => r.json())
+            .then((saved: { updatedAt?: string }) => {
+              if (active && saved.updatedAt) setLastSavedAt(saved.updatedAt);
+            })
+            .catch(() => {
+              // Ignored on init
+            });
+        }
+        hydratedFromServerRef.current = true;
+        setDbState('connected');
+      })
+      .catch(() => {
+        if (!active) return;
+        hydratedFromServerRef.current = true;
+        setDbState('offline');
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Save changes to localStorage immediately and sync atomically to backend database
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    } catch {
+      // Ignore storage quota errors
+    }
+
+    if (!hydratedFromServerRef.current) return;
+
+    const timer = window.setTimeout(() => {
+      setDbState('saving');
+      fetch('/api/db', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data }),
+      })
+        .then(async (res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          return (await res.json()) as { updatedAt?: string };
+        })
+        .then((saved) => {
+          setDbState('connected');
+          if (saved.updatedAt) setLastSavedAt(saved.updatedAt);
+        })
+        .catch(() => {
+          setDbState('offline');
+        });
+    }, 350);
+
+    return () => window.clearTimeout(timer);
+  }, [data]);
+
+  // In Cliente mode, automatically wear the selected customer's plan color!
+  const portalCustomer =
+    data.customers.find((c) => c.id === portalCustomerId) ?? data.customers[0] ?? null;
+
+  const effectiveThemeId: ScreenThemeId =
+    appMode === 'cliente'
+      ? (portalCustomer?.planId ?? 'gestao')
+      : data.activeScreenTheme;
+
+  const themePalette = getScreenThemePalette(effectiveThemeId, data.plans);
+  const rankedPlans = sortPlansByPriority(data.plans);
+
+  const unreadCustomerAlertsTotal = data.notifications.filter(
+    (n) => !n.readByCustomer
+  ).length;
+
+  const showToast = (
+    title: string,
+    message: string,
+    options?: {
+      whatsappUrl?: string;
+      viewCustomerId?: string;
+      receiptAppointmentId?: string;
+      qrCardCustomerId?: string;
+    }
+  ) => {
+    const id = makeId('toast');
+    setToast({
+      id,
+      title,
+      message,
+      whatsappUrl: options?.whatsappUrl,
+      viewCustomerId: options?.viewCustomerId,
+      receiptAppointmentId: options?.receiptAppointmentId,
+      qrCardCustomerId: options?.qrCardCustomerId,
+    });
+    window.setTimeout(() => {
+      setToast((current) => (current?.id === id ? null : current));
+    }, 7000);
+  };
+
+  const buildReceiptForAppointment = (
+    appt: Appointment,
+    cust: Customer | undefined,
+    plans: SubscriptionPlan[],
+    config: ProximityConfig,
+    existingCount: number
+  ): ServiceReceipt => {
+    const year = new Date().getFullYear();
+    const effectivePlanId =
+      appt.priorityPlanId !== undefined ? appt.priorityPlanId : cust?.planId;
+    const plan = effectivePlanId ? plans.find((p) => p.id === effectivePlanId) : undefined;
+    const receiptNumber = `REC-${year}-${String(existingCount + 1).padStart(4, '0')}`;
+    return {
+      id: makeId('rec'),
+      receiptNumber,
+      appointmentId: appt.id,
+      customerId: appt.customerId,
+      customerName: appt.customerName,
+      customerPhone: cust?.phone ?? '',
+      vehicleLabel: appt.vehicleLabel,
+      vehicleCategory:
+        appt.vehicleCategory ?? resolveCustomerVehicleCategory(cust),
+      plate: appt.plate,
+      planName: plan ? plan.name : 'Avulso',
+      serviceName: appt.service,
+      items: getDefaultBreakdownForService(appt.service, appt.price),
+      totalPrice: appt.price,
+      coveredByPlan: appt.coveredByPlan,
+      paymentMethod: appt.coveredByPlan ? 'Plano do Clube' : 'PIX',
+      shopName: config.shopName,
+      razaoSocial:
+        config.razaoSocial ?? 'Coruja Lava Jato & Estética Automotiva LTDA',
+      cnpj: config.cnpj ?? '00.000.000/0001-00',
+      address: config.address,
+      notes: appt.notes,
+      issuedAt: new Date().toISOString(),
+    };
+  };
+
+  const handleOpenOrCreateReceipt = (appointmentId: string) => {
+    const existing = data.receipts.find((r) => r.appointmentId === appointmentId);
+    if (existing) {
+      setActiveReceiptModal(existing);
+      return;
+    }
+    const appt = data.appointments.find((a) => a.id === appointmentId);
+    if (!appt) return;
+    const cust = data.customers.find((c) => c.id === appt.customerId);
+    const created = buildReceiptForAppointment(
+      appt,
+      cust,
+      data.plans,
+      data.proximityConfig,
+      data.receipts.length
+    );
+    setData((prev) => {
+      if (prev.receipts.some((r) => r.appointmentId === appointmentId)) return prev;
+      return {
+        ...prev,
+        receipts: [created, ...prev.receipts],
+      };
+    });
+    setActiveReceiptModal(created);
+    showToast(
+      `Recibo ${created.receiptNumber} emitido`,
+      `CNPJ ${created.cnpj} · ${created.serviceName} salvo no banco.`
+    );
+  };
+
+  const handleSaveReceipt = (
+    updated: ServiceReceipt,
+    persistCnpjGlobally: boolean
+  ) => {
+    setData((prev) => ({
+      ...prev,
+      receipts: prev.receipts.map((r) => (r.id === updated.id ? updated : r)),
+      proximityConfig: persistCnpjGlobally
+        ? {
+            ...prev.proximityConfig,
+            cnpj: updated.cnpj,
+            razaoSocial: updated.razaoSocial,
+          }
+        : prev.proximityConfig,
+    }));
+    setActiveReceiptModal(updated);
+    showToast(
+      'Recibo atualizado',
+      persistCnpjGlobally
+        ? `Recibo ${updated.receiptNumber} e CNPJ ${updated.cnpj} salvos para próximos serviços.`
+        : `Recibo ${updated.receiptNumber} salvo no banco.`
+    );
+  };
+
+  const handleCreateExtraService = (input: Omit<ExtraService, 'id'>) => {
+    const created: ExtraService = { ...input, id: makeId('ext') };
+    setData((prev) => ({
+      ...prev,
+      extraServices: [...prev.extraServices, created],
+    }));
+    showToast('Serviço extra criado', `${created.name} adicionado ao catálogo avulso.`);
+  };
+
+  const handleUpdateExtraService = (id: string, patch: Partial<ExtraService>) => {
+    setData((prev) => ({
+      ...prev,
+      extraServices: prev.extraServices.map((e) =>
+        e.id === id ? { ...e, ...patch } : e
+      ),
+    }));
+    showToast('Catálogo atualizado', 'Alteração no serviço extra salva no banco.');
+  };
+
+  const handleDeleteExtraService = (id: string) => {
+    setData((prev) => ({
+      ...prev,
+      extraServices: prev.extraServices.filter((e) => e.id !== id),
+    }));
+    showToast('Serviço extra removido', 'O item foi retirado do catálogo avulso.');
+  };
+
+  const handleCreateWalkInOrder = (payload: WalkInOrderPayload) => {
+    const now = new Date();
+    const today = formatTodayISO();
+    const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(
+      now.getMinutes()
+    ).padStart(2, '0')}`;
+
+    let resolvedCustomer: Customer | undefined;
+    let newlyCreatedCustomer: Customer | undefined;
+
+    if (payload.existingCustomerId) {
+      resolvedCustomer = data.customers.find(
+        (c) => c.id === payload.existingCustomerId
+      );
+    }
+
+    if (!resolvedCustomer && payload.newCustomer) {
+      newlyCreatedCustomer = {
+        id: makeId('cli'),
+        name: payload.newCustomer.name,
+        phone: payload.newCustomer.phone,
+        email: '',
+        vehicleModel: payload.newCustomer.vehicleModel,
+        vehicleColor: payload.newCustomer.vehicleColor,
+        vehicleCategory:
+          payload.newCustomer.vehicleCategory ??
+          payload.vehicleCategory ??
+          inferVehicleCategory(payload.newCustomer.vehicleModel),
+        plate: payload.newCustomer.plate,
+        planId: null,
+        stamps: 0,
+        totalWashes: 0,
+        rewardsRedeemed: 0,
+        whatsappOptIn: true,
+        proximityOptIn: true,
+        notes: 'Cliente avulso cadastrado em loja',
+        createdAt: now.toISOString(),
+      };
+      resolvedCustomer = newlyCreatedCustomer;
+    }
+
+    if (!resolvedCustomer) return;
+
+    const resolvedCategory =
+      payload.vehicleCategory ??
+      payload.newCustomer?.vehicleCategory ??
+      resolveCustomerVehicleCategory(resolvedCustomer);
+
+    const effectivePlan = resolvedCustomer.planId
+      ? data.plans.find((p) => p.id === resolvedCustomer!.planId)
+      : undefined;
+
+    const newAppt: Appointment = {
+      id: makeId('ag'),
+      customerId: resolvedCustomer.id,
+      customerName: resolvedCustomer.name,
+      vehicleLabel: `${resolvedCustomer.vehicleModel} · ${resolvedCustomer.vehicleColor}`,
+      vehicleCategory: resolvedCategory,
+      plate: resolvedCustomer.plate,
+      service: payload.serviceSummaryName,
+      price: payload.totalPrice,
+      date: today,
+      time: timeStr,
+      status: 'Confirmado',
+      coveredByPlan: false,
+      stampAwarded: false,
+      bookingSource: 'balcao',
+      priorityPlanId: resolvedCustomer.planId,
+      notes: payload.notes,
+      createdAt: now.toISOString(),
+    };
+
+    const year = now.getFullYear();
+    const receipt: ServiceReceipt = {
+      id: makeId('rec'),
+      receiptNumber: `REC-${year}-${String(data.receipts.length + 1).padStart(4, '0')}`,
+      appointmentId: newAppt.id,
+      customerId: resolvedCustomer.id,
+      customerName: resolvedCustomer.name,
+      customerPhone: resolvedCustomer.phone,
+      vehicleLabel: newAppt.vehicleLabel,
+      vehicleCategory: resolvedCategory,
+      plate: newAppt.plate,
+      planName: effectivePlan ? effectivePlan.name : 'Avulso',
+      shopName: data.proximityConfig.shopName,
+      razaoSocial:
+        data.proximityConfig.razaoSocial ??
+        'Coruja Lava Jato & Estética Automotiva LTDA',
+      cnpj: data.proximityConfig.cnpj ?? '00.000.000/0001-00',
+      address: data.proximityConfig.address,
+      serviceName: payload.serviceSummaryName,
+      items: payload.items,
+      totalPrice: payload.totalPrice,
+      coveredByPlan: false,
+      paymentMethod: payload.paymentMethod,
+      notes: payload.notes,
+      issuedAt: now.toISOString(),
+    };
+
+    setData((prev) => ({
+      ...prev,
+      customers: newlyCreatedCustomer
+        ? [newlyCreatedCustomer, ...prev.customers]
+        : prev.customers,
+      radarPositions: newlyCreatedCustomer
+        ? {
+            ...prev.radarPositions,
+            [newlyCreatedCustomer.id]: {
+              customerId: newlyCreatedCustomer.id,
+              dxMeters: 180,
+              dyMeters: 120,
+              wasInside: true,
+            },
+          }
+        : prev.radarPositions,
+      appointments: [newAppt, ...prev.appointments],
+      receipts: [receipt, ...prev.receipts],
+    }));
+
+    setActiveReceiptModal(receipt);
+    showToast(
+      `Pedido avulso registrado`,
+      `${resolvedCustomer.name} · ${receipt.receiptNumber} emitido com CNPJ.`,
+      {
+        receiptAppointmentId: newAppt.id,
+        qrCardCustomerId: resolvedCustomer.id,
+        viewCustomerId: resolvedCustomer.id,
+      }
+    );
+  };
+
+  const handleSelectScreenTheme = (themeId: ScreenThemeId) => {
+    setData((prev) => ({ ...prev, activeScreenTheme: themeId }));
+    const nextPalette = getScreenThemePalette(themeId, data.plans);
+    showToast('Cor da tela alterada', `Visualizando tema ${nextPalette.label}.`);
+  };
+
+  const logWhatsApp = (
+    customer: Customer,
+    message: string,
+    type: NotificationType,
+    distanceMeters?: number
+  ) => {
+    const entry: NotificationLog = {
+      id: makeId('not'),
+      customerId: customer.id,
+      customerName: customer.name,
+      phone: customer.phone,
+      type,
+      title:
+        type === 'proximidade'
+          ? `Você está a ${distanceMeters ?? data.proximityConfig.radiusMeters} m — Lavagem disponível!`
+          : undefined,
+      message,
+      distanceMeters,
+      channel: type === 'proximidade' ? 'App + WhatsApp' : 'WhatsApp',
+      status: 'Enviado',
+      readByCustomer: false,
+      ctaAction: type === 'proximidade' ? 'agendar_lavagem' : undefined,
+      createdAt: new Date().toISOString(),
+    };
+    setData((prev) => ({
+      ...prev,
+      notifications: [entry, ...prev.notifications].slice(0, 100),
+    }));
+    if (type === 'proximidade') {
+      showToast(
+        `Notificação de lavagem enviada para ${customer.name}`,
+        'A mensagem já está na aba Cliente e pronta para o WhatsApp.',
+        { viewCustomerId: customer.id }
+      );
+    }
+  };
+
+  const handleMarkNotificationSent = (id: string) => {
+    setData((prev) => ({
+      ...prev,
+      notifications: prev.notifications.map((n) =>
+        n.id === id ? { ...n, status: 'Enviado' } : n
+      ),
+    }));
+  };
+
+  const handleMarkNotificationRead = (id: string) => {
+    setData((prev) => ({
+      ...prev,
+      notifications: prev.notifications.map((n) =>
+        n.id === id ? { ...n, readByCustomer: true } : n
+      ),
+    }));
+  };
+
+  const handleMarkAllNotificationsRead = (customerId: string) => {
+    setData((prev) => ({
+      ...prev,
+      notifications: prev.notifications.map((n) =>
+        n.customerId === customerId ? { ...n, readByCustomer: true } : n
+      ),
+    }));
+  };
+
+  const handleAddStamp = (customerId: string, delta = 1) => {
+    let feedbackTitle = '';
+    let feedbackMsg = '';
+
+    setData((prev) => {
+      const target = prev.customers.find((c) => c.id === customerId);
+      if (!target) return prev;
+      const goal = prev.loyaltySettings.stampsGoal;
+      const nextStamps = Math.max(0, Math.min(goal, target.stamps + delta));
+      const nextTotal = delta > 0 ? target.totalWashes + delta : target.totalWashes;
+
+      if (delta > 0) {
+        feedbackTitle = nextStamps >= goal ? 'Prêmio liberado!' : 'Selo adicionado';
+        feedbackMsg = `${target.name} agora está com ${nextStamps}/${goal} selos no cartão digital.`;
+      } else {
+        feedbackTitle = 'Selo removido';
+        feedbackMsg = `${target.name} agora tem ${nextStamps}/${goal} selos.`;
+      }
+
+      return {
+        ...prev,
+        customers: prev.customers.map((c) =>
+          c.id === customerId ? { ...c, stamps: nextStamps, totalWashes: nextTotal } : c
+        ),
+      };
+    });
+
+    if (feedbackTitle) showToast(feedbackTitle, feedbackMsg);
+  };
+
+  const handleRedeemReward = (customerId: string) => {
+    const target = data.customers.find((c) => c.id === customerId);
+    if (!target || target.stamps < data.loyaltySettings.stampsGoal) return;
+
+    const msg = `Parabéns, ${target.name.split(' ')[0]}! Sua recompensa "${data.loyaltySettings.rewardLabel}" foi resgatada no ${data.proximityConfig.shopName}. Seu novo cartão fidelidade já começou!`;
+
+    setData((prev) => ({
+      ...prev,
+      customers: prev.customers.map((c) =>
+        c.id === customerId
+          ? { ...c, stamps: 0, rewardsRedeemed: c.rewardsRedeemed + 1 }
+          : c
+      ),
+      notifications: [
+        {
+          id: makeId('not'),
+          customerId: target.id,
+          customerName: target.name,
+          phone: target.phone,
+          type: 'fidelidade' as NotificationType,
+          title: 'Recompensa resgatada!',
+          message: msg,
+          channel: 'App + WhatsApp' as const,
+          status: 'Pronto para enviar' as const,
+          readByCustomer: false,
+          createdAt: new Date().toISOString(),
+        },
+        ...prev.notifications,
+      ].slice(0, 100),
+    }));
+
+    showToast(
+      'Recompensa resgatada',
+      `${target.name} resgatou ${data.loyaltySettings.rewardLabel}.`,
+      { whatsappUrl: buildWhatsAppUrl(target.phone, msg), viewCustomerId: target.id }
+    );
+  };
+
+  const handleCreateAppointment = (
+    input: Omit<Appointment, 'id' | 'createdAt' | 'stampAwarded'>
+  ) => {
+    const next: Appointment = {
+      ...input,
+      id: makeId('ag'),
+      stampAwarded: false,
+      createdAt: new Date().toISOString(),
+    };
+    setData((prev) => ({
+      ...prev,
+      appointments: [next, ...prev.appointments],
+    }));
+    const rank = getPlanRankInfo(next.priorityPlanId, data.plans);
+    showToast(
+      'Agendamento salvo no banco',
+      `${next.customerName} (${rank.rankLabel}) agendado para ${next.time}.`
+    );
+  };
+
+  const handleBookClubAppointment = (input: {
+    customerId: string;
+    service: string;
+    price: number;
+    date: string;
+    time: string;
+    notes?: string;
+    coveredByPlan: boolean;
+    useBirthdayFreeWash?: boolean;
+  }) => {
+    const c = data.customers.find((item) => item.id === input.customerId);
+    if (!c) return;
+    const rank = getPlanRankInfo(c.planId, data.plans);
+    const couponTag =
+      input.useBirthdayFreeWash && c.birthdayGiftCouponCode
+        ? `Presente de Aniversário (${c.birthdayGiftCouponCode})`
+        : input.useBirthdayFreeWash
+          ? 'Presente de Aniversário (Lavagem Grátis)'
+          : '';
+    const finalNotes = couponTag
+      ? input.notes
+        ? `${couponTag} · ${input.notes}`
+        : couponTag
+      : input.notes;
+    const next: Appointment = {
+      id: makeId('ag'),
+      customerId: c.id,
+      customerName: c.name,
+      vehicleLabel: `${c.vehicleModel} · ${c.vehicleColor}`,
+      vehicleCategory: resolveCustomerVehicleCategory(c),
+      plate: c.plate,
+      service: input.service,
+      price: input.useBirthdayFreeWash ? 0 : input.price,
+      date: input.date,
+      time: input.time,
+      status: 'Confirmado',
+      coveredByPlan: input.coveredByPlan,
+      stampAwarded: false,
+      bookingSource: 'clube',
+      priorityPlanId: c.planId,
+      vipFastTrack: rank.rankOrder === 1,
+      notes: finalNotes,
+      createdAt: new Date().toISOString(),
+    };
+    setData((prev) => ({
+      ...prev,
+      customers: input.useBirthdayFreeWash
+        ? prev.customers.map((item) =>
+            item.id === c.id
+              ? { ...item, birthdayFreeWashAvailable: false }
+              : item
+          )
+        : prev.customers,
+      appointments: [next, ...prev.appointments],
+    }));
+    showToast(
+      input.useBirthdayFreeWash
+        ? 'Lavagem grátis de aniversário agendada!'
+        : 'Lavagem agendada pelo Clube!',
+      input.useBirthdayFreeWash
+        ? `${c.name} resgatou o presente de aniversário para ${input.time}.`
+        : `${c.name} reservou ${input.service} para ${input.time} com ${rank.priorityLabel.toLowerCase()}.`
+    );
+  };
+
+  const handleSendBirthdayGift = (customerId: string) => {
+    const cust = data.customers.find((c) => c.id === customerId);
+    if (!cust) return;
+    const currentYear = new Date().getFullYear();
+    const couponCode = cust.birthdayGiftCouponCode ?? buildBirthdayCouponCode(cust);
+    const tpl = data.templates.find((t) => t.type === 'aniversario');
+    const plan = data.plans.find((p) => p.id === cust.planId) ?? null;
+    const message = tpl
+      ? interpolateTemplate(tpl.body, {
+          customer: cust,
+          plan,
+          stampsGoal: data.loyaltySettings.stampsGoal,
+          couponCode,
+          shopName: data.proximityConfig.shopName,
+        })
+      : buildBirthdayMessage(cust, data.proximityConfig.shopName, couponCode);
+
+    const entry: NotificationLog = {
+      id: makeId('not'),
+      customerId: cust.id,
+      customerName: cust.name,
+      phone: cust.phone,
+      type: 'aniversario',
+      title: 'Feliz Aniversário! Você ganhou 1 Lavagem Grátis',
+      message,
+      channel: 'App + WhatsApp',
+      status: 'Enviado',
+      readByCustomer: false,
+      ctaAction: 'agendar_lavagem',
+      createdAt: new Date().toISOString(),
+    };
+
+    setData((prev) => ({
+      ...prev,
+      customers: prev.customers.map((c) =>
+        c.id === customerId
+          ? {
+              ...c,
+              birthdayFreeWashAvailable: true,
+              birthdayGiftSentYear: currentYear,
+              birthdayGiftCouponCode: couponCode,
+            }
+          : c
+      ),
+      notifications: [entry, ...prev.notifications].slice(0, 100),
+    }));
+
+    if (data.proximityConfig.soundAlert) playSoftAlertChime();
+
+    showToast(
+      `Presente de aniversário enviado: ${cust.name}`,
+      `Cupom ${couponCode} (1 Lavagem Grátis) entregue na aba Cliente e pronto no WhatsApp.`,
+      {
+        whatsappUrl: buildWhatsAppUrl(cust.phone, message),
+        viewCustomerId: cust.id,
+      }
+    );
+  };
+
+  const handleUpdateAppointment = (id: string, input: Partial<Appointment>) => {
+    setData((prev) => ({
+      ...prev,
+      appointments: prev.appointments.map((a) => (a.id === id ? { ...a, ...input } : a)),
+    }));
+    showToast('Agendamento atualizado', 'Alterações salvas no banco de dados.');
+  };
+
+  const fireCarReadySideEffects = (
+    cust: Customer,
+    message: string,
+    receiptAppointmentId?: string
+  ) => {
+    if (data.proximityConfig.soundAlert) playSoftAlertChime();
+    if (
+      data.proximityConfig.autoBrowserNotification &&
+      typeof Notification !== 'undefined' &&
+      Notification.permission === 'granted'
+    ) {
+      try {
+        new Notification(`Carro pronto! — ${data.proximityConfig.shopName}`, {
+          body: `${cust.name} (${cust.plate}) já pode retirar o veículo.`,
+        });
+      } catch {
+        // Ignore notification errors in restricted frames
+      }
+    }
+    showToast(
+      `Carro pronto: ${cust.name}`,
+      'Notificação e recibo com CNPJ entregues na aba Cliente e prontos para o WhatsApp.',
+      {
+        whatsappUrl: buildWhatsAppUrl(cust.phone, message),
+        viewCustomerId: cust.id,
+        receiptAppointmentId,
+      }
+    );
+  };
+
+  const handleNotifyCarReady = (appointmentId: string) => {
+    const appt = data.appointments.find((a) => a.id === appointmentId);
+    if (!appt) return;
+    const cust = data.customers.find((c) => c.id === appt.customerId);
+    if (!cust) return;
+
+    const existingReceipt = data.receipts.find((r) => r.appointmentId === appointmentId);
+    const receipt =
+      existingReceipt ??
+      buildReceiptForAppointment(
+        appt,
+        cust,
+        data.plans,
+        data.proximityConfig,
+        data.receipts.length
+      );
+
+    const readyMsg = `Olá, ${cust.name.split(' ')[0]}! Seu ${cust.vehicleModel} (${cust.plate}) está pronto para retirada no ${data.proximityConfig.shopName}. Recibo ${receipt.receiptNumber} (CNPJ: ${receipt.cnpj}) disponível no aplicativo. Seu cartão fidelidade está com ${cust.stamps}/${data.loyaltySettings.stampsGoal} selos. Te esperamos!`;
+
+    const entry: NotificationLog = {
+      id: makeId('not'),
+      customerId: cust.id,
+      customerName: cust.name,
+      phone: cust.phone,
+      type: 'carro_pronto',
+      title: 'Seu carro está pronto para retirada!',
+      message: readyMsg,
+      channel: 'App + WhatsApp',
+      status: 'Enviado',
+      readByCustomer: false,
+      ctaAction: 'ver_cartao',
+      createdAt: new Date().toISOString(),
+    };
+
+    setData((prev) => ({
+      ...prev,
+      receipts: existingReceipt ? prev.receipts : [receipt, ...prev.receipts],
+      notifications: [entry, ...prev.notifications].slice(0, 100),
+    }));
+
+    fireCarReadySideEffects(cust, readyMsg, appt.id);
+  };
+
+  const handleUpdateAppointmentStatus = (id: string, status: AppointmentStatus) => {
+    let notifiedCustomer: Customer | undefined;
+    let notifiedMsg = '';
+    let issuedAppointmentId: string | undefined;
+    let stampsAdded = 0;
+
+    setData((prev) => {
+      const appt = prev.appointments.find((a) => a.id === id);
+      if (!appt) return prev;
+
+      const transitioningToReady = status === 'Concluído' && appt.status !== 'Concluído';
+      const shouldAwardStamp = status === 'Concluído' && !appt.stampAwarded;
+      let nextCustomers = prev.customers;
+      let nextNotifications = prev.notifications;
+      let nextReceipts = prev.receipts;
+
+      if (transitioningToReady || shouldAwardStamp) {
+        const cust = prev.customers.find((c) => c.id === appt.customerId);
+        if (cust) {
+          const existingReceipt = prev.receipts.find((r) => r.appointmentId === appt.id);
+          const receipt =
+            existingReceipt ??
+            buildReceiptForAppointment(
+              appt,
+              cust,
+              prev.plans,
+              prev.proximityConfig,
+              prev.receipts.length
+            );
+          if (!existingReceipt) {
+            nextReceipts = [receipt, ...prev.receipts];
+          }
+          issuedAppointmentId = appt.id;
+
+          const plan = prev.plans.find((p) => p.id === cust.planId);
+          stampsAdded = shouldAwardStamp ? (plan?.stampsMultiplier ?? 1) : 0;
+          const newStampTotal = Math.min(
+            prev.loyaltySettings.stampsGoal,
+            cust.stamps + stampsAdded
+          );
+          notifiedCustomer = cust;
+          notifiedMsg = shouldAwardStamp
+            ? `Olá, ${cust.name.split(' ')[0]}! Seu ${cust.vehicleModel} (${cust.plate}) está pronto para retirada no ${prev.proximityConfig.shopName} e você ganhou +${stampsAdded} selo(s) (${newStampTotal}/${prev.loyaltySettings.stampsGoal}). Recibo ${receipt.receiptNumber} (CNPJ: ${receipt.cnpj}) disponível no aplicativo.`
+            : `Olá, ${cust.name.split(' ')[0]}! Seu ${cust.vehicleModel} (${cust.plate}) está pronto para retirada no ${prev.proximityConfig.shopName}. Selos atuais: ${cust.stamps}/${prev.loyaltySettings.stampsGoal}. Recibo ${receipt.receiptNumber} (CNPJ: ${receipt.cnpj}) disponível no aplicativo.`;
+
+          if (shouldAwardStamp) {
+            nextCustomers = prev.customers.map((c) =>
+              c.id === cust.id
+                ? {
+                    ...c,
+                    stamps: newStampTotal,
+                    totalWashes: c.totalWashes + 1,
+                  }
+                : c
+            );
+          }
+
+          nextNotifications = [
+            {
+              id: makeId('not'),
+              customerId: cust.id,
+              customerName: cust.name,
+              phone: cust.phone,
+              type: 'carro_pronto' as NotificationType,
+              title: 'Seu carro está pronto para retirada!',
+              message: notifiedMsg,
+              channel: 'App + WhatsApp' as const,
+              status: 'Enviado' as const,
+              readByCustomer: false,
+              ctaAction: 'ver_cartao' as const,
+              createdAt: new Date().toISOString(),
+            },
+            ...prev.notifications,
+          ].slice(0, 100);
+        }
+      }
+
+      return {
+        ...prev,
+        customers: nextCustomers,
+        notifications: nextNotifications,
+        receipts: nextReceipts,
+        appointments: prev.appointments.map((a) =>
+          a.id === id
+            ? { ...a, status, stampAwarded: a.stampAwarded || shouldAwardStamp }
+            : a
+        ),
+      };
+    });
+
+    if (notifiedCustomer && notifiedMsg) {
+      fireCarReadySideEffects(notifiedCustomer, notifiedMsg, issuedAppointmentId);
+    } else {
+      showToast('Status atualizado', `Agendamento marcado como ${status}.`);
+    }
+  };
+
+  const handleDeleteAppointment = (id: string) => {
+    setData((prev) => ({
+      ...prev,
+      appointments: prev.appointments.filter((a) => a.id !== id),
+    }));
+    showToast('Agendamento removido', 'O horário foi liberado na agenda.');
+  };
+
+  const handleCreateCustomer = (
+    input: Omit<Customer, 'id' | 'createdAt' | 'totalWashes' | 'rewardsRedeemed'>
+  ) => {
+    const newId = makeId('cli');
+    const created: Customer = {
+      ...input,
+      id: newId,
+      totalWashes: input.stamps,
+      rewardsRedeemed: 0,
+      createdAt: new Date().toISOString(),
+    };
+    setData((prev) => ({
+      ...prev,
+      customers: [created, ...prev.customers],
+      radarPositions: {
+        ...prev.radarPositions,
+        [newId]: {
+          customerId: newId,
+          dxMeters: Math.round((Math.random() - 0.5) * 2000),
+          dyMeters: Math.round((Math.random() - 0.5) * 2000),
+          wasInside: false,
+        },
+      },
+    }));
+    showToast('Cliente salvo no banco', `${created.name} adicionado com cartão fidelidade digital.`);
+  };
+
+  const handleUpdateCustomer = (id: string, input: Partial<Customer>) => {
+    setData((prev) => ({
+      ...prev,
+      customers: prev.customers.map((c) => (c.id === id ? { ...c, ...input } : c)),
+      appointments:
+        input.planId !== undefined
+          ? prev.appointments.map((a) =>
+              a.customerId === id && a.status !== 'Concluído'
+                ? { ...a, priorityPlanId: input.planId }
+                : a
+            )
+          : prev.appointments,
+    }));
+    showToast('Cadastro atualizado', 'Dados e prioridade salvos no banco.');
+  };
+
+  const handleDeleteCustomer = (id: string) => {
+    setData((prev) => {
+      const nextPositions = { ...prev.radarPositions };
+      delete nextPositions[id];
+      return {
+        ...prev,
+        customers: prev.customers.filter((c) => c.id !== id),
+        appointments: prev.appointments.filter((a) => a.customerId !== id),
+        radarPositions: nextPositions,
+      };
+    });
+    showToast('Cliente removido', 'O cadastro foi excluído do banco de dados.');
+  };
+
+  const handleUpdateLoyaltySettings = (next: LoyaltySettings) => {
+    setData((prev) => ({ ...prev, loyaltySettings: next }));
+    showToast('Regra atualizada', `Meta definida em ${next.stampsGoal} selos.`);
+  };
+
+  const handleCreatePartner = (input: Omit<PartnerOffer, 'id' | 'redemptions'>) => {
+    const partner: PartnerOffer = { ...input, id: makeId('par'), redemptions: 0 };
+    setData((prev) => ({ ...prev, partners: [partner, ...prev.partners] }));
+    showToast('Parceiro adicionado', `${partner.name} agora faz parte do clube.`);
+  };
+
+  const handleUpdatePartner = (id: string, input: Partial<PartnerOffer>) => {
+    setData((prev) => ({
+      ...prev,
+      partners: prev.partners.map((p) => (p.id === id ? { ...p, ...input } : p)),
+    }));
+    showToast('Parceiro atualizado', 'Benefício salvo com sucesso.');
+  };
+
+  const handleDeletePartner = (id: string) => {
+    setData((prev) => ({
+      ...prev,
+      partners: prev.partners.filter((p) => p.id !== id),
+    }));
+    showToast('Parceiro removido', 'Oferta retirada do clube.');
+  };
+
+  const handleRedeemPartnerCoupon = (partnerId: string) => {
+    const p = data.partners.find((item) => item.id === partnerId);
+    setData((prev) => ({
+      ...prev,
+      partners: prev.partners.map((item) =>
+        item.id === partnerId ? { ...item, redemptions: item.redemptions + 1 } : item
+      ),
+    }));
+    if (p) showToast('Cupom validado', `Resgate registrado em ${p.name} (${p.couponCode}).`);
+  };
+
+  const handleUpdatePlan = (id: PlanTierId, next: Partial<SubscriptionPlan>) => {
+    setData((prev) => ({
+      ...prev,
+      plans: prev.plans.map((p) => (p.id === id ? { ...p, ...next } : p)),
+    }));
+    showToast(
+      'Plano e patente atualizados',
+      'A ordem de prioridade foi recalculada conforme o valor mensal.'
+    );
+  };
+
+  const handleAssignCustomerPlan = (customerId: string, planId: PlanTierId | null) => {
+    const customer = data.customers.find((c) => c.id === customerId);
+    const rank = getPlanRankInfo(planId, data.plans);
+    setData((prev) => ({
+      ...prev,
+      customers: prev.customers.map((c) => (c.id === customerId ? { ...c, planId } : c)),
+      appointments: prev.appointments.map((a) =>
+        a.customerId === customerId && a.status !== 'Concluído'
+          ? { ...a, priorityPlanId: planId }
+          : a
+      ),
+    }));
+    if (customer) {
+      showToast(
+        'Patente atualizada',
+        `${customer.name} agora está em ${rank.rankLabel} (${rank.priorityLabel}).`
+      );
+    }
+  };
+
+  const handleUpdateProximityConfig = (next: ProximityConfig) => {
+    setData((prev) => ({ ...prev, proximityConfig: next }));
+    showToast('Configurações salvas', `Raio de detecção ajustado para ${next.radiusMeters} m.`);
+  };
+
+  const handleUpdateTemplate = (id: string, body: string) => {
+    setData((prev) => ({
+      ...prev,
+      templates: prev.templates.map((t) => (t.id === id ? { ...t, body } : t)),
+    }));
+    showToast('Modelo salvo', 'O texto do WhatsApp foi atualizado.');
+  };
+
+  const handleResetCustomerCooldown = (customerId: string) => {
+    setData((prev) => ({
+      ...prev,
+      customers: prev.customers.map((c) =>
+        c.id === customerId ? { ...c, lastProximityAlertAt: undefined } : c
+      ),
+    }));
+    showToast('Cooldown resetado', 'Este cliente já pode receber novo alerta de proximidade.');
+  };
+
+  const handleMoveCustomerOnRadar = (
+    customerId: string,
+    dxMeters: number,
+    dyMeters: number,
+    bypassCooldown = false
+  ) => {
+    const customer = data.customers.find((c) => c.id === customerId);
+    if (!customer) return;
+
+    const prevPos = data.radarPositions[customerId];
+    const nextDist = vectorDistanceMeters(dxMeters, dyMeters);
+    const isInside = nextDist <= data.proximityConfig.radiusMeters;
+    const justEntered = isInside && (!prevPos?.wasInside || bypassCooldown);
+    const cooldownBlocked =
+      !bypassCooldown &&
+      isCooldownActive(customer.lastProximityAlertAt, data.proximityConfig.cooldownMinutes);
+
+    const shouldNotify =
+      justEntered && customer.proximityOptIn && !cooldownBlocked;
+
+    let alertMessage = '';
+    if (shouldNotify) {
+      const tpl =
+        data.templates.find((t) => t.type === 'proximidade') ?? data.templates[0];
+      const plan = data.plans.find((p) => p.id === customer.planId) ?? null;
+      const partner = data.partners[0];
+      alertMessage = interpolateTemplate(tpl.body, {
+        customer,
+        plan,
+        stampsGoal: data.loyaltySettings.stampsGoal,
+        distanceMeters: nextDist,
+        couponCode: partner?.couponCode,
+        partnerName: partner?.name,
+        shopName: data.proximityConfig.shopName,
+      });
+    }
+
+    setData((prev) => ({
+      ...prev,
+      radarPositions: {
+        ...prev.radarPositions,
+        [customerId]: {
+          customerId,
+          dxMeters,
+          dyMeters,
+          wasInside: isInside,
+        },
+      },
+      customers: shouldNotify
+        ? prev.customers.map((c) =>
+            c.id === customerId
+              ? { ...c, lastProximityAlertAt: new Date().toISOString() }
+              : c
+          )
+        : prev.customers,
+      notifications: shouldNotify
+        ? [
+            {
+              id: makeId('not'),
+              customerId: customer.id,
+              customerName: customer.name,
+              phone: customer.phone,
+              type: 'proximidade' as NotificationType,
+              title: `Você está a ${nextDist} m — Hora de lavar seu carro!`,
+              message: alertMessage,
+              distanceMeters: nextDist,
+              channel: 'App + WhatsApp' as const,
+              status: 'Enviado' as const,
+              readByCustomer: false,
+              ctaAction: 'agendar_lavagem' as const,
+              createdAt: new Date().toISOString(),
+            },
+            ...prev.notifications,
+          ].slice(0, 100)
+        : prev.notifications,
+    }));
+
+    if (shouldNotify) {
+      if (data.proximityConfig.soundAlert) playSoftAlertChime();
+
+      if (
+        data.proximityConfig.autoBrowserNotification &&
+        typeof Notification !== 'undefined' &&
+        Notification.permission === 'granted'
+      ) {
+        try {
+          new Notification(`Notificação de lavagem (${nextDist} m) — ${data.proximityConfig.shopName}`, {
+            body: `${customer.name} (${customer.plate}) entrou no raio de ${data.proximityConfig.radiusMeters} m e recebeu o aviso de lavagem.`,
+          });
+        } catch {
+          // Ignore browser restrictions
+        }
+      }
+
+      showToast(
+        `Notificação de lavagem enviada: ${customer.name}`,
+        `Entrou no raio (${nextDist} m)! Aviso entregue na aba Cliente e pronto no WhatsApp.`,
+        {
+          whatsappUrl: buildWhatsAppUrl(customer.phone, alertMessage),
+          viewCustomerId: customer.id,
+        }
+      );
+    } else if (justEntered && !customer.proximityOptIn) {
+      showToast(
+        'Cliente sem consentimento',
+        `${customer.name} está a ${nextDist} m, mas o alerta de proximidade está pausado no cadastro.`
+      );
+    }
+  };
+
+  const handleCreateFinancialEntry = (input: Omit<FinancialEntry, 'id' | 'createdAt'>) => {
+    const next: FinancialEntry = {
+      ...input,
+      id: makeId('fin'),
+      createdAt: new Date().toISOString(),
+    };
+    setData((prev) => ({
+      ...prev,
+      financialEntries: [next, ...prev.financialEntries],
+    }));
+    showToast(
+      input.type === 'receita' ? 'Receita registrada' : 'Despesa registrada',
+      `${input.description} lançada no caixa.`
+    );
+  };
+
+  const handleUpdateFinancialEntry = (id: string, input: Partial<FinancialEntry>) => {
+    setData((prev) => ({
+      ...prev,
+      financialEntries: prev.financialEntries.map((item) =>
+        item.id === id ? { ...item, ...input } : item
+      ),
+    }));
+    showToast('Lançamento atualizado', 'Alterações salvas no controle financeiro.');
+  };
+
+  const handleDeleteFinancialEntry = (id: string) => {
+    setData((prev) => ({
+      ...prev,
+      financialEntries: prev.financialEntries.filter((item) => item.id !== id),
+    }));
+    showToast('Lançamento excluído', 'Registro removido do caixa.');
+  };
+
+  const handleUpdateFinancialSettings = (next: FinancialSettings) => {
+    setData((prev) => ({
+      ...prev,
+      financialSettings: next,
+    }));
+    showToast('Configurações financeiras salvas', 'Metas, taxas e recebimentos atualizados.');
+  };
+
+  const handleImportReceiptToFinance = (receipt: ServiceReceipt) => {
+    if (data.financialEntries.some((e) => e.referenceId === receipt.id)) {
+      showToast('Recibo já lançado', `${receipt.receiptNumber} já consta no caixa.`);
+      return;
+    }
+    const isUber = receipt.serviceName.toLowerCase().includes('uber');
+    const entry: FinancialEntry = {
+      id: makeId('fin'),
+      type: 'receita',
+      description: `${receipt.serviceName} — ${receipt.customerName}`,
+      category: isUber ? 'Uber' : 'Avulso & Extras',
+      amount: Number(receipt.totalPrice.toFixed(2)),
+      date: receipt.issuedAt.slice(0, 10),
+      paymentMethod: receipt.paymentMethod,
+      status: 'Pago',
+      referenceId: receipt.id,
+      notes: `Importado do recibo ${receipt.receiptNumber}.`,
+      createdAt: new Date().toISOString(),
+    };
+    setData((prev) => ({
+      ...prev,
+      financialEntries: [entry, ...prev.financialEntries],
+    }));
+    showToast('Recibo lançado no caixa', `${receipt.receiptNumber} adicionado às receitas.`);
+  };
+
+  const insideRadiusCount = data.customers.filter((c) => {
+    const p = data.radarPositions[c.id];
+    if (!p) return false;
+    return vectorDistanceMeters(p.dxMeters, p.dyMeters) <= data.proximityConfig.radiusMeters;
+  }).length;
+
+  const currentNavLabel =
+    appMode === 'cliente'
+      ? 'Área do Cliente'
+      : (NAV_ITEMS.find((i) => i.id === activeSection)?.label ?? 'Visão geral');
+
+  const savedTimeLabel = lastSavedAt
+    ? new Date(lastSavedAt).toLocaleTimeString('pt-BR', {
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    : null;
+
+  return (
+    <div
+      className="min-h-screen text-slate-900 flex transition-colors duration-200"
+      style={{ backgroundColor: themePalette.canvasBg }}
+    >
+      {/* Desktop Sidebar (shown in ADM mode) */}
+      {appMode === 'adm' && (
+        <aside
+          className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 z-30 border-r transition-colors duration-200"
+          style={{
+            backgroundColor: themePalette.sidebarBg,
+            borderColor: themePalette.sidebarBorder,
+            color: themePalette.sidebarText,
+          }}
+        >
+          <div
+            className="h-16 px-6 flex items-center border-b"
+            style={{ borderColor: themePalette.sidebarBorder }}
+          >
+            <button
+              type="button"
+              onClick={() => setActiveSection('dashboard')}
+              className="flex items-center gap-2.5 font-display text-lg font-semibold text-white tracking-tight whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <AnimatedOwlLogo size={36} tone="light" showSparkles={false} />
+              <span>Coruja Lava Jato</span>
+            </button>
+          </div>
+
+          <nav className="flex-1 px-3 py-5 space-y-1" aria-label="Navegação principal">
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = activeSection === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveSection(item.id)}
+                  className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  style={
+                    active
+                      ? {
+                          backgroundColor: themePalette.sidebarActiveBg,
+                          color: themePalette.sidebarActiveText,
+                        }
+                      : { color: themePalette.sidebarText }
+                  }
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Database Status & Backup Export */}
+          <div
+            className="px-5 py-4 border-t text-xs space-y-2"
+            style={{ borderColor: themePalette.sidebarBorder }}
+          >
+            <div className="flex items-center gap-2 text-white/90 font-medium">
+              <Database className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">
+                {dbState === 'saving'
+                  ? 'Salvando no banco...'
+                  : dbState === 'connected'
+                    ? `Banco salvo${savedTimeLabel ? ` (${savedTimeLabel})` : ''}`
+                    : dbState === 'loading'
+                      ? 'Conectando banco...'
+                      : 'Modo local (cache)'}
+              </span>
+            </div>
+            <p className="opacity-75 tabular-nums">
+              {data.customers.length} clientes · {data.appointments.length} agendamentos
+            </p>
+            <a
+              href="/api/export"
+              download
+              className="inline-flex items-center gap-1.5 text-[11px] font-medium text-white/85 hover:text-white hover:underline pt-0.5"
+            >
+              <Download className="w-3 h-3" />
+              Baixar backup JSON
+            </a>
+          </div>
+        </aside>
+      )}
+
+      {/* Main Content Shell */}
+      <div className={`flex-1 flex flex-col min-w-0 ${appMode === 'adm' ? 'lg:pl-64' : ''}`}>
+        {/* Compact Top Header Bar with clean ADM / Cliente switcher */}
+        <header
+          className="sticky top-0 z-20 h-14 backdrop-blur-sm border-b px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 transition-colors duration-200"
+          style={{
+            backgroundColor: themePalette.headerBg,
+            borderColor: themePalette.headerBorder,
+          }}
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <span
+              className={`inline-flex items-center gap-2 font-display text-base font-semibold text-slate-900 whitespace-nowrap shrink-0 ${
+                appMode === 'adm' ? 'lg:hidden' : ''
+              }`}
+            >
+              <AnimatedOwlLogo size={30} tone="dark" showSparkles={false} />
+              <span>Coruja Lava Jato</span>
+            </span>
+            <span
+              className={`text-slate-300 ${appMode === 'adm' ? 'lg:hidden' : ''}`}
+              aria-hidden="true"
+            >
+              /
+            </span>
+            <span className="text-sm font-medium text-slate-700 truncate hidden sm:inline">
+              {currentNavLabel}
+            </span>
+          </div>
+
+          {/* Center-Right: Clean ADM / Cliente Mode Tabs */}
+          <div className="flex items-center gap-3 shrink-0">
+            <div
+              className="flex items-center gap-1 p-1 bg-slate-200/80 rounded-lg"
+              role="tablist"
+              aria-label="Modo de visualização"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={appMode === 'adm'}
+                onClick={() => setAppMode('adm')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  appMode === 'adm'
+                    ? 'bg-slate-900 text-white shadow-xs'
+                    : 'text-slate-700 hover:text-slate-900'
+                }`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                ADM
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={appMode === 'cliente'}
+                onClick={() => setAppMode('cliente')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  appMode === 'cliente'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-700 hover:text-slate-900'
+                }`}
+              >
+                <UserCircle2 className="w-3.5 h-3.5" />
+                Cliente
+                {unreadCustomerAlertsTotal > 0 ? ` (${unreadCustomerAlertsTotal})` : ''}
+              </button>
+            </div>
+
+            {appMode === 'adm' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveSection('agendamentos');
+                  setCreateApptModalOpen(true);
+                }}
+                className={`hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${themePalette.primaryBtn}`}
+              >
+                <CalendarPlus className="w-3.5 h-3.5" />
+                <span>Agendar</span>
+              </button>
+            )}
+          </div>
+        </header>
+
+        {/* Active View */}
+        <main className={`flex-1 px-4 sm:px-6 lg:px-8 py-5 max-w-7xl w-full mx-auto space-y-6 ${appMode === 'adm' ? 'pb-24 lg:pb-10' : 'pb-12'}`}>
+          {appMode === 'cliente' ? (
+            <CustomerPortalView
+              customers={data.customers}
+              selectedCustomerId={portalCustomer?.id ?? ''}
+              onSelectCustomer={setPortalCustomerId}
+              appointments={data.appointments}
+              receipts={data.receipts}
+              extraServices={data.extraServices}
+              plans={data.plans}
+              partners={data.partners}
+              notifications={data.notifications}
+              proximityConfig={data.proximityConfig}
+              radarPositions={data.radarPositions}
+              loyaltySettings={data.loyaltySettings}
+              onBookClubAppointment={handleBookClubAppointment}
+              onCreateWalkInOrder={handleCreateWalkInOrder}
+              onOpenReceipt={handleOpenOrCreateReceipt}
+              onOpenQrCard={(customerId) => setActiveQrCardCustomerId(customerId)}
+              onMarkNotificationRead={handleMarkNotificationRead}
+              onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
+              onMoveCustomerOnRadar={handleMoveCustomerOnRadar}
+              onUpgradePlan={handleAssignCustomerPlan}
+              onRedeemPartnerCoupon={handleRedeemPartnerCoupon}
+            />
+          ) : (
+            <>
+              {/* Plan Screen Color Switcher Bar inside ADM */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-slate-900/10">
+                <p className="text-xs font-medium text-slate-600">
+                  Cor da tela por plano / patente:{' '}
+                  <strong className="text-slate-900">{themePalette.label}</strong>
+                </p>
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectScreenTheme('gestao')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
+                      data.activeScreenTheme === 'gestao'
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    Padrão
+                  </button>
+                  {rankedPlans.map((plan, idx) => {
+                    const active = data.activeScreenTheme === plan.id;
+                    const activeStyle =
+                      plan.colorKey === 'gold'
+                        ? 'bg-amber-700 text-white border-amber-700'
+                        : plan.colorKey === 'emerald'
+                          ? 'bg-emerald-700 text-white border-emerald-700'
+                          : 'bg-sky-600 text-white border-sky-600';
+                    return (
+                      <button
+                        key={plan.id}
+                        type="button"
+                        onClick={() => handleSelectScreenTheme(plan.id)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
+                          active
+                            ? activeStyle
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        {idx + 1}º {plan.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {activeSection === 'dashboard' && (
+                <DashboardView
+                  customers={data.customers}
+                  appointments={data.appointments}
+                  receipts={data.receipts}
+                  plans={data.plans}
+                  partners={data.partners}
+                  notifications={data.notifications}
+                  proximityConfig={data.proximityConfig}
+                  loyaltySettings={data.loyaltySettings}
+                  themePalette={themePalette}
+                  onNavigate={setActiveSection}
+                  onNewAppointment={() => {
+                    setActiveSection('agendamentos');
+                    setCreateApptModalOpen(true);
+                  }}
+                  onUpdateAppointmentStatus={handleUpdateAppointmentStatus}
+                  onNotifyCarReady={handleNotifyCarReady}
+                  onOpenReceipt={handleOpenOrCreateReceipt}
+                  onSendBirthdayGift={handleSendBirthdayGift}
+                  onLogWhatsApp={logWhatsApp}
+                  insideRadiusCount={insideRadiusCount}
+                />
+              )}
+
+              {activeSection === 'agendamentos' && (
+                <AppointmentsView
+                  appointments={data.appointments}
+                  receipts={data.receipts}
+                  customers={data.customers}
+                  plans={data.plans}
+                  proximityConfig={data.proximityConfig}
+                  loyaltySettings={data.loyaltySettings}
+                  themePalette={themePalette}
+                  isCreateModalOpen={createApptModalOpen}
+                  onOpenCreateModal={() => setCreateApptModalOpen(true)}
+                  onCloseCreateModal={() => setCreateApptModalOpen(false)}
+                  onCreateAppointment={handleCreateAppointment}
+                  onUpdateAppointment={handleUpdateAppointment}
+                  onUpdateStatus={handleUpdateAppointmentStatus}
+                  onNotifyCarReady={handleNotifyCarReady}
+                  onOpenReceipt={handleOpenOrCreateReceipt}
+                  onDeleteAppointment={handleDeleteAppointment}
+                  onLogWhatsApp={logWhatsApp}
+                />
+              )}
+
+              {activeSection === 'avulso' && (
+                <WalkInServicesView
+                  mode="adm"
+                  customers={data.customers}
+                  appointments={data.appointments}
+                  extraServices={data.extraServices}
+                  proximityConfig={data.proximityConfig}
+                  themePalette={themePalette}
+                  onCreateWalkInOrder={handleCreateWalkInOrder}
+                  onCreateExtraService={handleCreateExtraService}
+                  onUpdateExtraService={handleUpdateExtraService}
+                  onDeleteExtraService={handleDeleteExtraService}
+                  onOpenScanner={() => setScannerModalOpen(true)}
+                  onOpenQrCard={(customerId) => setActiveQrCardCustomerId(customerId)}
+                  onNavigateToPlans={() => setActiveSection('planos')}
+                />
+              )}
+
+              {activeSection === 'categorias' && (
+                <VehicleCategoriesView
+                  mode="adm"
+                  customers={data.customers}
+                  extraServices={data.extraServices}
+                  themePalette={themePalette}
+                  onOpenWalkIn={() => setActiveSection('avulso')}
+                  onOpenUber={() => setActiveSection('uber')}
+                />
+              )}
+
+              {activeSection === 'uber' && (
+                <UberView
+                  mode="adm"
+                  customers={data.customers}
+                  appointments={data.appointments}
+                  extraServices={data.extraServices}
+                  proximityConfig={data.proximityConfig}
+                  themePalette={themePalette}
+                  onCreateWalkInOrder={handleCreateWalkInOrder}
+                  onOpenReceipt={handleOpenOrCreateReceipt}
+                  onOpenScanner={() => setScannerModalOpen(true)}
+                  onOpenQrCard={(customerId) => setActiveQrCardCustomerId(customerId)}
+                  onOpenCategories={() => setActiveSection('categorias')}
+                />
+              )}
+
+              {activeSection === 'clientes' && (
+                <CustomersView
+                  customers={data.customers}
+                  appointments={data.appointments}
+                  plans={data.plans}
+                  loyaltySettings={data.loyaltySettings}
+                  proximityConfig={data.proximityConfig}
+                  themePalette={themePalette}
+                  onCreateCustomer={handleCreateCustomer}
+                  onUpdateCustomer={handleUpdateCustomer}
+                  onDeleteCustomer={handleDeleteCustomer}
+                  onAddStamp={handleAddStamp}
+                  onLogWhatsApp={logWhatsApp}
+                />
+              )}
+
+              {activeSection === 'fidelidade' && (
+                <LoyaltyPartnersView
+                  customers={data.customers}
+                  partners={data.partners}
+                  plans={data.plans}
+                  loyaltySettings={data.loyaltySettings}
+                  proximityConfig={data.proximityConfig}
+                  onAddStamp={handleAddStamp}
+                  onRedeemReward={handleRedeemReward}
+                  onUpdateLoyaltySettings={handleUpdateLoyaltySettings}
+                  onCreatePartner={handleCreatePartner}
+                  onUpdatePartner={handleUpdatePartner}
+                  onDeletePartner={handleDeletePartner}
+                  onRedeemPartnerCoupon={handleRedeemPartnerCoupon}
+                  onOpenScanner={() => setScannerModalOpen(true)}
+                  onOpenQrCard={(customerId) => setActiveQrCardCustomerId(customerId)}
+                  onLogWhatsApp={logWhatsApp}
+                />
+              )}
+
+              {activeSection === 'planos' && (
+                <PlansView
+                  plans={data.plans}
+                  customers={data.customers}
+                  proximityConfig={data.proximityConfig}
+                  activeScreenTheme={data.activeScreenTheme}
+                  themePalette={themePalette}
+                  onSelectScreenTheme={handleSelectScreenTheme}
+                  onUpdatePlan={handleUpdatePlan}
+                  onAssignCustomerPlan={handleAssignCustomerPlan}
+                  onLogWhatsApp={logWhatsApp}
+                />
+              )}
+
+              {activeSection === 'financeiro' && (
+                <FinanceView
+                  entries={data.financialEntries}
+                  settings={data.financialSettings}
+                  customers={data.customers}
+                  plans={data.plans}
+                  receipts={data.receipts}
+                  themePalette={themePalette}
+                  onCreateEntry={handleCreateFinancialEntry}
+                  onUpdateEntry={handleUpdateFinancialEntry}
+                  onDeleteEntry={handleDeleteFinancialEntry}
+                  onUpdateSettings={handleUpdateFinancialSettings}
+                  onImportReceipt={handleImportReceiptToFinance}
+                />
+              )}
+
+              {activeSection === 'proximidade' && (
+                <ProximityWhatsAppView
+                  customers={data.customers}
+                  plans={data.plans}
+                  partners={data.partners}
+                  templates={data.templates}
+                  notifications={data.notifications}
+                  proximityConfig={data.proximityConfig}
+                  radarPositions={data.radarPositions}
+                  loyaltySettings={data.loyaltySettings}
+                  onUpdateProximityConfig={handleUpdateProximityConfig}
+                  onMoveCustomerOnRadar={handleMoveCustomerOnRadar}
+                  onUpdateTemplate={handleUpdateTemplate}
+                  onLogWhatsApp={logWhatsApp}
+                  onMarkNotificationSent={handleMarkNotificationSent}
+                  onResetCustomerCooldown={handleResetCustomerCooldown}
+                />
+              )}
+            </>
+          )}
+        </main>
+      </div>
+
+      {/* Mobile Bottom Navigation Bar (ADM only) */}
+      {appMode === 'adm' && (
+        <nav
+          className="lg:hidden fixed bottom-0 inset-x-0 z-30 h-14 bg-white/95 backdrop-blur-md border-t border-slate-200 flex overflow-x-auto items-center"
+          aria-label="Navegação inferior"
+        >
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = activeSection === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveSection(item.id)}
+                className={`h-full flex-1 min-w-[54px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors cursor-pointer shrink-0 ${
+                  active ? themePalette.accentText : 'text-slate-500'
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+                <span className="truncate max-w-[54px]">{item.shortLabel}</span>
+              </button>
+            );
+          })}
+        </nav>
+      )}
+
+      {/* Live Toast Feedback */}
+      {toast && (
+        <div
+          className="fixed bottom-16 lg:bottom-6 right-4 z-50 w-[calc(100vw-2rem)] max-w-sm bg-slate-950 text-white rounded-xl border border-slate-800 shadow-xl p-4"
+          role="status"
+          aria-live="polite"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-sm font-semibold">{toast.title}</p>
+              <p className="text-xs text-slate-300 mt-1 leading-relaxed">
+                {toast.message}
+              </p>
+              <div className="flex flex-wrap items-center gap-2 mt-2.5">
+                {toast.receiptAppointmentId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetId = toast.receiptAppointmentId!;
+                      setToast(null);
+                      handleOpenOrCreateReceipt(targetId);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white text-slate-900 text-xs font-semibold hover:bg-slate-100 cursor-pointer"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    Ver recibo
+                  </button>
+                )}
+                {toast.qrCardCustomerId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetCustomerId = toast.qrCardCustomerId!;
+                      setToast(null);
+                      setActiveQrCardCustomerId(targetCustomerId);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 text-xs font-semibold hover:bg-amber-400 cursor-pointer"
+                  >
+                    <QrCode className="w-3.5 h-3.5" />
+                    Cartão QR
+                  </button>
+                )}
+                {toast.viewCustomerId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPortalCustomerId(toast.viewCustomerId!);
+                      setAppMode('cliente');
+                      setToast(null);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 text-white text-xs font-semibold hover:bg-sky-500 cursor-pointer"
+                  >
+                    <UserCircle2 className="w-3.5 h-3.5" />
+                    Abrir aba Cliente
+                  </button>
+                )}
+                {toast.whatsappUrl && (
+                  <a
+                    href={toast.whatsappUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-500"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    WhatsApp
+                  </a>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setToast(null)}
+              className="p-1 text-slate-400 hover:text-white cursor-pointer shrink-0"
+              aria-label="Fechar aviso"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Printable & Shareable Receipt Modal */}
+      {activeReceiptModal && (
+        <ReceiptModal
+          key={activeReceiptModal.id}
+          receipt={activeReceiptModal}
+          canEdit={appMode === 'adm'}
+          onClose={() => setActiveReceiptModal(null)}
+          onSave={handleSaveReceipt}
+        />
+      )}
+
+      {/* Printable Scannable 10-Wash Loyalty Card Modal */}
+      {activeQrCardCustomerId && (() => {
+        const cardCustomer = data.customers.find((c) => c.id === activeQrCardCustomerId);
+        if (!cardCustomer) return null;
+        return (
+          <PrintableLoyaltyCardModal
+            customer={cardCustomer}
+            loyaltySettings={data.loyaltySettings}
+            proximityConfig={data.proximityConfig}
+            canStamp={appMode === 'adm'}
+            onClose={() => setActiveQrCardCustomerId(null)}
+            onAddStamp={handleAddStamp}
+            onRedeemReward={handleRedeemReward}
+          />
+        );
+      })()}
+
+      {/* ADM Camera / USB / Code Scanner Modal */}
+      {scannerModalOpen && (
+        <LoyaltyScannerModal
+          customers={data.customers}
+          loyaltySettings={data.loyaltySettings}
+          onClose={() => setScannerModalOpen(false)}
+          onAddStamp={handleAddStamp}
+          onRedeemReward={handleRedeemReward}
+          onOpenCard={(customerId) => {
+            setScannerModalOpen(false);
+            setActiveQrCardCustomerId(customerId);
+          }}
+        />
+      )}
+    </div>
+  );
+}

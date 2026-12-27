@@ -1,0 +1,173 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #f6f8fa;
+    color: #0f172a;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  button, a, select, input, textarea {
+    outline-color: #0284c7;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes owlFloat {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-2.4px);
+  }
+}
+
+@keyframes owlHeadTilt {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  25% {
+    transform: rotate(-3deg);
+  }
+  65% {
+    transform: rotate(2.5deg);
+  }
+}
+
+@keyframes owlBlink {
+  0%, 44%, 48%, 92%, 96%, 100% {
+    transform: scaleY(1);
+  }
+  46%, 94% {
+    transform: scaleY(0.1);
+  }
+}
+
+@keyframes owlWingLeft {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  50% {
+    transform: rotate(7deg);
+  }
+}
+
+@keyframes owlWingRight {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  50% {
+    transform: rotate(-7deg);
+  }
+}
+
+@keyframes owlSparkle {
+  0%, 100% {
+    opacity: 0.25;
+    transform: scale(0.75);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+}
+
+.owl-float {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: owlFloat 3.4s ease-in-out infinite;
+}
+
+.owl-head {
+  transform-box: fill-box;
+  transform-origin: 50% 70%;
+  animation: owlHeadTilt 6s ease-in-out infinite;
+}
+
+.owl-eye-left,
+.owl-eye-right {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: owlBlink 4.8s ease-in-out infinite;
+}
+
+.owl-wing-left {
+  transform-box: fill-box;
+  transform-origin: top right;
+  animation: owlWingLeft 3.4s ease-in-out infinite;
+}
+
+.owl-wing-right {
+  transform-box: fill-box;
+  transform-origin: top left;
+  animation: owlWingRight 3.4s ease-in-out infinite;
+}
+
+.owl-sparkle-1 {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: owlSparkle 2.8s ease-in-out infinite;
+}
+
+.owl-sparkle-2 {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: owlSparkle 3.5s ease-in-out 0.9s infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+  .owl-float,
+  .owl-head,
+  .owl-eye-left,
+  .owl-eye-right,
+  .owl-wing-left,
+  .owl-wing-right,
+  .owl-sparkle-1,
+  .owl-sparkle-2 {
+    animation: none !important;
+  }
+}
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  .receipt-print-area,
+  .receipt-print-area * {
+    visibility: visible;
+  }
+  .receipt-print-area {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    max-width: 100%;
+    margin: 0;
+    padding: 24px;
+    border: none !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+}
