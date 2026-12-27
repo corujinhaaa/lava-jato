@@ -1,4 +1,4 @@
-import express, { type Request, type Response } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -48,9 +48,18 @@ function writeDatabase(data: Record<string, unknown>): StoredDatabase {
     version: 2,
     data,
   };
-  const tmpFile = `${DB_FILE}.tmp`;
-  fs.writeFileSync(tmpFile, JSON.stringify(payload, null, 2), 'utf-8');
-  fs.renameSync(tmpFile, DB_FILE);
+  const tmpFile = `${DB_FILE}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.writeFileSync(tmpFile, JSON.stringify(payload, null, 2), 'utf-8');
+    fs.renameSync(tmpFile, DB_FILE);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+    } catch {
+      // Ignore cleanup error
+    }
+    throw err;
+  }
   return payload;
 }
 
@@ -65,6 +74,20 @@ function isValidEntityObject(body: unknown): body is Record<string, unknown> {
 
 const app = express();
 app.use(express.json({ limit: '5mb' }));
+app.use(
+  (
+    err: { type?: string } & Error,
+    _req: Request,
+    res: Response,
+    next: NextFunction
+  ) => {
+    if (err && err.type === 'entity.parse.failed') {
+      res.status(400).json({ error: 'JSON inválido na requisição.' });
+      return;
+    }
+    next(err);
+  }
+);
 
 // Health check
 app.get('/api/health', (_req: Request, res: Response) => {
@@ -144,10 +167,15 @@ app.post('/api/customers', (req: Request, res: Response) => {
     res.status(409).json({ error: 'Banco de dados ainda não inicializado.' });
     return;
   }
-  const customers = getArray(db.data, 'customers');
-  const next = [req.body, ...customers];
-  const saved = writeDatabase({ ...db.data, customers: next });
-  res.status(201).json({ ok: true, updatedAt: saved.updatedAt, customer: req.body });
+  try {
+    const customers = getArray(db.data, 'customers');
+    const next = [req.body, ...customers];
+    const saved = writeDatabase({ ...db.data, customers: next });
+    res.status(201).json({ ok: true, updatedAt: saved.updatedAt, customer: req.body });
+  } catch (err) {
+    console.error('Erro ao cadastrar cliente:', err);
+    res.status(500).json({ error: 'Falha ao salvar cliente no banco de dados.' });
+  }
 });
 
 app.put('/api/customers/:id', (req: Request, res: Response) => {
@@ -160,12 +188,17 @@ app.put('/api/customers/:id', (req: Request, res: Response) => {
     res.status(404).json({ error: 'Banco de dados não encontrado.' });
     return;
   }
-  const id = req.params.id;
-  const customers = getArray(db.data, 'customers').map((c) =>
-    c.id === id ? { ...c, ...req.body, id } : c
-  );
-  const saved = writeDatabase({ ...db.data, customers });
-  res.json({ ok: true, updatedAt: saved.updatedAt });
+  try {
+    const id = req.params.id;
+    const customers = getArray(db.data, 'customers').map((c) =>
+      c.id === id ? { ...c, ...req.body, id } : c
+    );
+    const saved = writeDatabase({ ...db.data, customers });
+    res.json({ ok: true, updatedAt: saved.updatedAt });
+  } catch (err) {
+    console.error('Erro ao atualizar cliente:', err);
+    res.status(500).json({ error: 'Falha ao atualizar cliente no banco de dados.' });
+  }
 });
 
 app.delete('/api/customers/:id', (req: Request, res: Response) => {
@@ -174,11 +207,16 @@ app.delete('/api/customers/:id', (req: Request, res: Response) => {
     res.status(404).json({ error: 'Banco de dados não encontrado.' });
     return;
   }
-  const id = req.params.id;
-  const customers = getArray(db.data, 'customers').filter((c) => c.id !== id);
-  const appointments = getArray(db.data, 'appointments').filter((a) => a.customerId !== id);
-  const saved = writeDatabase({ ...db.data, customers, appointments });
-  res.json({ ok: true, updatedAt: saved.updatedAt });
+  try {
+    const id = req.params.id;
+    const customers = getArray(db.data, 'customers').filter((c) => c.id !== id);
+    const appointments = getArray(db.data, 'appointments').filter((a) => a.customerId !== id);
+    const saved = writeDatabase({ ...db.data, customers, appointments });
+    res.json({ ok: true, updatedAt: saved.updatedAt });
+  } catch (err) {
+    console.error('Erro ao excluir cliente:', err);
+    res.status(500).json({ error: 'Falha ao excluir cliente do banco de dados.' });
+  }
 });
 
 // Mount Vite in dev or static dist in production

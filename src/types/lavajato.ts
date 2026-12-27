@@ -4,6 +4,7 @@ export type NavSection =
   | 'avulso'
   | 'categorias'
   | 'uber'
+  | 'motos'
   | 'clientes'
   | 'fidelidade'
   | 'planos'
@@ -23,11 +24,20 @@ export type ScreenThemeId = 'gestao' | PlanTierId;
 
 export type PlanColorKey = 'sky' | 'emerald' | 'gold';
 
+export interface PlanCategoryPrices {
+  hatch: number;
+  suv: number;
+  picape: number;
+}
+
 export interface SubscriptionPlan {
   id: PlanTierId;
   name: string;
   tagline: string;
+  /** Base monthly price (Hatch) kept for priority ordering and compatibility */
   priceMonthly: number;
+  /** Monthly price separated by vehicle category (Hatch, SUV, Picape) */
+  pricesByCategory?: PlanCategoryPrices;
   highlighted?: boolean;
   /** Distinct screen theme color key for this plan */
   colorKey: PlanColorKey;
@@ -98,6 +108,17 @@ export interface Appointment {
   priorityPlanId?: PlanTierId | null;
   /** Manual bump when manager gives priority slot to club member */
   vipFastTrack?: boolean;
+  /** 50% upfront deposit required for customer-initiated bookings */
+  depositRequired?: boolean;
+  depositPercent?: number;
+  depositAmount?: number;
+  remainingAmount?: number;
+  depositPaid?: boolean;
+  depositPaymentMethod?: PaymentMethod;
+  depositPaidAt?: string;
+  managementConfirmed?: boolean;
+  managementWhatsappNotifiedAt?: string;
+  customerConfirmationSentAt?: string;
   notes?: string;
   createdAt: string;
 }
@@ -163,6 +184,7 @@ export interface ProximityConfig {
   shopName: string;
   razaoSocial?: string;
   cnpj?: string;
+  managementPhone?: string;
   address: string;
   latitude: number;
   longitude: number;
@@ -286,6 +308,8 @@ export interface FinancialSettings {
   cashOpeningBalance: number;
   closingDayOfMonth: number;
   defaultPaymentMethod: PaymentMethod;
+  cashPasswordHash?: string;
+  cashPasswordSalt?: string;
   acceptedMethods: {
     pix: boolean;
     creditCard: boolean;

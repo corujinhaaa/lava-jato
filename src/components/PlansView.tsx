@@ -2,7 +2,9 @@ import { useState } from 'react';
 import { Check, Crown, MessageCircle, Minus, Palette, Pencil, X } from 'lucide-react';
 import type {
   Customer,
+  FinancialSettings,
   NotificationLog,
+  PaymentMethod,
   PlanTierId,
   ProximityConfig,
   ScreenThemeId,
@@ -10,28 +12,48 @@ import type {
 } from '../types/lavajato';
 import { buildWhatsAppUrl, formatCurrencyBRL } from '../utils/geo';
 import {
+  getPlanPriceForCategory,
+  getPlanPricesByCategory,
   getPlanRankInfo,
   getPlanServiceDiscountPercent,
+  mapVehicleToPlanCategory,
+  PLAN_CATEGORY_OPTIONS,
   sortPlansByPriority,
+  type PlanPriceCategoryKey,
   type ScreenThemePalette,
 } from '../utils/plans';
+import { resolveCustomerVehicleCategory } from '../utils/vehicles';
+import { PaymentMethodSelector } from './ui/PaymentMethodSelector';
 
 interface PlansViewProps {
   plans: SubscriptionPlan[];
   customers: Customer[];
   proximityConfig: ProximityConfig;
+  financialSettings?: FinancialSettings;
   activeScreenTheme: ScreenThemeId;
   themePalette: ScreenThemePalette;
   onSelectScreenTheme: (themeId: ScreenThemeId) => void;
   onUpdatePlan: (id: PlanTierId, next: Partial<SubscriptionPlan>) => void;
-  onAssignCustomerPlan: (customerId: string, planId: PlanTierId | null) => void;
+  onAssignCustomerPlan: (
+    customerId: string,
+    planId: PlanTierId | null,
+    paymentMethod?: PaymentMethod
+  ) => void;
   onLogWhatsApp: (customer: Customer, message: string, type: NotificationLog['type']) => void;
 }
+
+const PLAN_PAYMENT_METHODS: PaymentMethod[] = [
+  'PIX',
+  'Cartão de Crédito',
+  'Cartão de Débito',
+  'Dinheiro',
+];
 
 export function PlansView({
   plans,
   customers,
   proximityConfig,
+  financialSettings,
   activeScreenTheme,
   themePalette,
   onSelectScreenTheme,
@@ -39,24 +61,32 @@ export function PlansView({
   onAssignCustomerPlan,
   onLogWhatsApp,
 }: PlansViewProps) {
+  const [selectedCategory, setSelectedCategory] = useState<PlanPriceCategoryKey>('hatch');
   const [editingPlanId, setEditingPlanId] = useState<PlanTierId | null>(null);
-  const [editPrice, setEditPrice] = useState(0);
+  const [editPriceHatch, setEditPriceHatch] = useState(109.9);
+  const [editPriceSuv, setEditPriceSuv] = useState(209.9);
+  const [editPricePicape, setEditPricePicape] = useState(289.9);
   const [editName, setEditName] = useState('');
   const [editTagline, setEditTagline] = useState('');
   const [editRankTitle, setEditRankTitle] = useState('');
   const [assignCustomerId, setAssignCustomerId] = useState(customers[0]?.id ?? '');
   const [assignPlanId, setAssignPlanId] = useState<PlanTierId>('black');
+  const [assignPaymentMethod, setAssignPaymentMethod] = useState<PaymentMethod>('PIX');
 
   const rankedPlans = sortPlansByPriority(plans);
   const totalSubscribers = customers.filter((c) => c.planId !== null).length;
   const mrr = customers.reduce((sum, c) => {
     const p = plans.find((plan) => plan.id === c.planId);
-    return sum + (p?.priceMonthly ?? 0);
+    if (!p) return sum;
+    return sum + getPlanPriceForCategory(p, resolveCustomerVehicleCategory(c));
   }, 0);
 
   const openEditPlan = (plan: SubscriptionPlan) => {
+    const prices = getPlanPricesByCategory(plan);
     setEditingPlanId(plan.id);
-    setEditPrice(plan.priceMonthly);
+    setEditPriceHatch(prices.hatch);
+    setEditPriceSuv(prices.suv);
+    setEditPricePicape(prices.picape);
     setEditName(plan.name);
     setEditTagline(plan.tagline);
     setEditRankTitle(plan.rankTitle);
@@ -65,21 +95,31 @@ export function PlansView({
   const handleSavePlan = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingPlanId) return;
+    const hatch = Math.max(1, Number(editPriceHatch) || 109.9);
+    const suv = Math.max(1, Number(editPriceSuv) || hatch);
+    const picape = Math.max(1, Number(editPricePicape) || suv);
     onUpdatePlan(editingPlanId, {
       name: editName.trim() || editingPlanId,
       tagline: editTagline.trim(),
       rankTitle: editRankTitle.trim() || editName.trim(),
-      priceMonthly: Math.max(1, Number(editPrice) || 89),
+      priceMonthly: hatch,
+      pricesByCategory: { hatch, suv, picape },
     });
     setEditingPlanId(null);
   };
 
-  const assignTarget = customers.find((c) => c.id === assignCustomerId) ?? null;
+  const assignTarget = customers.find((c) => c.id === assignCustomerId) ?? customers[0] ?? null;
+  const assignCategoryKey = assignTarget
+    ? mapVehicleToPlanCategory(resolveCustomerVehicleCategory(assignTarget))
+    : selectedCategory;
+  const assignCategoryLabel =
+    PLAN_CATEGORY_OPTIONS.find((opt) => opt.key === assignCategoryKey)?.shortLabel ?? 'Hatch';
   const selectedPlanObj = plans.find((p) => p.id === assignPlanId) ?? rankedPlans[0];
+  const selectedPlanPrice = getPlanPriceForCategory(selectedPlanObj, assignCategoryKey);
   const selectedAssignRank = getPlanRankInfo(selectedPlanObj.id, plans);
 
   const welcomeMsg = assignTarget
-    ? `Bem-vindo(a) à ${selectedAssignRank.rankLabel} (${selectedPlanObj.name} — ${formatCurrencyBRL(selectedPlanObj.priceMonthly)} / 30 dias) do ${proximityConfig.shopName}, ${assignTarget.name.split(' ')[0]}! Seu ${assignTarget.vehicleModel} agora conta com ${selectedAssignRank.priorityLabel.toLowerCase()}, ${getPlanServiceDiscountPercent(selectedPlanObj.id)}% de desconto em serviços e extras e Clube de Parceiros. Vigência de 30 dias, lavagens não acumulam de um dia para o outro e a 2ª lavagem no mesmo dia tem 50% de desconto!`
+    ? `Bem-vindo(a) ao plano ${selectedPlanObj.name} (${assignCategoryLabel} — ${formatCurrencyBRL(selectedPlanPrice)} / 30 dias) do ${proximityConfig.shopName}, ${assignTarget.name.split(' ')[0]}! Seu ${assignTarget.vehicleModel} agora conta com ${selectedAssignRank.priorityLabel.toLowerCase()}, ${getPlanServiceDiscountPercent(selectedPlanObj.id)}% de desconto em serviços e extras e Clube de Parceiros. Vigência de 30 dias, lavagens não acumulam de um dia para o outro e a 2ª lavagem no mesmo dia tem 50% de desconto!`
     : '';
 
   const getCardSurface = (colorKey: SubscriptionPlan['colorKey']) => {
@@ -128,10 +168,10 @@ export function PlansView({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-semibold text-slate-900 tracking-tight">
-            Planos, Patentes & Cores de Tela
+            Planos & Cores de Tela
           </h1>
           <p className="text-sm text-slate-500 mt-1">
-            Todos os planos têm duração de 30 dias, não acumulam de um dia para o outro, dão <strong>50% OFF</strong> na 2ª lavagem no mesmo dia e desconto em serviços (<strong>Black 20%</strong> · <strong>Prime 15%</strong> · <strong>Essencial 5%</strong>).
+            Valores separados por categoria (<strong>Hatch</strong>, <strong>SUV</strong> e <strong>Picape</strong>). Duração de 30 dias, lavagens não acumulam de um dia para o outro, <strong>50% OFF</strong> na 2ª lavagem no mesmo dia e desconto em serviços (<strong>Black 20%</strong> · <strong>Esmeralda 15%</strong> · <strong>Essencial 5%</strong>).
           </p>
         </div>
         <div className="flex items-center gap-6 shrink-0">
@@ -151,13 +191,45 @@ export function PlansView({
         </div>
       </div>
 
-      {/* 3 Plan Cards ordered by Rank (Most Expensive = Patente 1) */}
+      {/* Category Switcher (Hatch / SUV / Picape) */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl w-full sm:w-auto">
+          {PLAN_CATEGORY_OPTIONS.map((opt) => (
+            <button
+              key={opt.key}
+              type="button"
+              onClick={() => setSelectedCategory(opt.key)}
+              className={`flex-1 sm:flex-none px-4 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                selectedCategory === opt.key
+                  ? 'bg-slate-900 text-white shadow-sm'
+                  : 'text-slate-700 hover:text-slate-900'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+        <p className="text-xs text-slate-500">
+          Exibindo valores mensais para{' '}
+          <strong className="text-slate-900">
+            {PLAN_CATEGORY_OPTIONS.find((o) => o.key === selectedCategory)?.label}
+          </strong>
+        </p>
+      </div>
+
+      {/* 3 Plan Cards ordered by priority */}
       <section className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-stretch">
         {rankedPlans.map((plan, idx) => {
           const rank = getPlanRankInfo(plan.id, plans);
           const subscribers = customers.filter((c) => c.planId === plan.id);
           const style = getCardSurface(plan.colorKey);
           const isCurrentScreenTheme = activeScreenTheme === plan.id;
+          const catPrices = getPlanPricesByCategory(plan);
+          const activePrice = catPrices[selectedCategory];
+          const planMrr = subscribers.reduce(
+            (sum, c) => sum + getPlanPriceForCategory(plan, resolveCustomerVehicleCategory(c)),
+            0
+          );
 
           return (
             <article
@@ -169,7 +241,7 @@ export function PlansView({
                   <div>
                     <p className={`text-xs font-semibold flex items-center gap-1.5 ${style.kicker}`}>
                       <Crown className="w-3.5 h-3.5" />
-                      {idx === 0 ? 'Patente 1 · Prioridade Máxima' : `Patente ${idx + 1} · ${rank.priorityLabel}`}
+                      {idx === 0 ? 'Prioridade Máxima' : rank.priorityLabel}
                     </p>
                     <h2 className="font-display text-2xl font-semibold mt-1">{plan.name}</h2>
                     <p className={`text-xs mt-0.5 ${style.muted}`}>
@@ -192,12 +264,38 @@ export function PlansView({
 
                 <div className="mt-5 flex items-baseline gap-1.5">
                   <span className="font-display text-4xl font-semibold tabular-nums">
-                    {formatCurrencyBRL(plan.priceMonthly)}
+                    {formatCurrencyBRL(activePrice)}
                   </span>
-                  <span className={`text-xs ${style.muted}`}>/ {plan.durationDays ?? 30} dias</span>
+                  <span className={`text-xs ${style.muted}`}>
+                    / {PLAN_CATEGORY_OPTIONS.find((o) => o.key === selectedCategory)?.shortLabel}
+                  </span>
                 </div>
 
-                <p className={`text-xs font-medium mt-2 leading-snug ${style.kicker}`}>
+                {/* Separated Prices Breakdown */}
+                <div className="mt-4 grid grid-cols-3 gap-1.5 rounded-xl bg-black/25 p-2 text-center border border-white/10">
+                  {PLAN_CATEGORY_OPTIONS.map((opt) => {
+                    const active = selectedCategory === opt.key;
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() => setSelectedCategory(opt.key)}
+                        className={`rounded-lg py-1.5 px-1 transition-colors cursor-pointer ${
+                          active ? 'bg-white text-slate-900' : 'text-white/80 hover:bg-white/10'
+                        }`}
+                      >
+                        <p className={`text-[10px] font-medium ${active ? 'text-slate-600' : 'text-white/65'}`}>
+                          {opt.shortLabel}
+                        </p>
+                        <p className="font-mono text-[11px] font-semibold tabular-nums mt-0.5">
+                          {formatCurrencyBRL(catPrices[opt.key])}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <p className={`text-xs font-medium mt-3 leading-snug ${style.kicker}`}>
                   {plan.nonCumulativeRule ?? 'Duração de 30 dias · Lavagens não acumulam de um dia para o outro'} · 2ª lavagem no mesmo dia: 50% OFF
                 </p>
 
@@ -207,7 +305,7 @@ export function PlansView({
 
                 <p className={`text-xs mt-1.5 tabular-nums ${style.muted}`}>
                   {subscribers.length} {subscribers.length === 1 ? 'assinante' : 'assinantes'} ·{' '}
-                  {formatCurrencyBRL(subscribers.length * plan.priceMonthly)}/ciclo
+                  {formatCurrencyBRL(planMrr)}/ciclo
                 </p>
 
                 <ul className={`mt-6 pt-6 border-t space-y-3 text-sm ${style.divider}`}>
@@ -248,7 +346,7 @@ export function PlansView({
       <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-200">
           <h2 className="font-display text-lg font-semibold text-slate-900">
-            Comparativo de patentes, prioridades e benefícios
+            Comparativo de planos, prioridades e benefícios
           </h2>
         </div>
         <div className="overflow-x-auto">
@@ -265,7 +363,7 @@ export function PlansView({
             </thead>
             <tbody className="divide-y divide-slate-100">
               <tr>
-                <td className="px-6 py-3 font-medium text-slate-800">Patente no Clube</td>
+                <td className="px-6 py-3 font-medium text-slate-800">Plano no Clube</td>
                 {rankedPlans.map((p) => {
                   const r = getPlanRankInfo(p.id, plans);
                   return (
@@ -275,6 +373,24 @@ export function PlansView({
                   );
                 })}
               </tr>
+              {PLAN_CATEGORY_OPTIONS.map((opt) => (
+                <tr
+                  key={opt.key}
+                  className={selectedCategory === opt.key ? 'bg-slate-50' : ''}
+                >
+                  <td className="px-6 py-3 font-medium text-slate-800">
+                    Mensalidade {opt.shortLabel}
+                  </td>
+                  {rankedPlans.map((p) => (
+                    <td
+                      key={p.id}
+                      className="px-6 py-3 text-center font-mono text-xs font-semibold text-slate-900 tabular-nums"
+                    >
+                      {formatCurrencyBRL(getPlanPriceForCategory(p, opt.key))}
+                    </td>
+                  ))}
+                </tr>
+              ))}
               <tr>
                 <td className="px-6 py-3 font-medium text-slate-800">Prioridade na lavagem & agenda</td>
                 {rankedPlans.map((p) => {
@@ -362,7 +478,7 @@ export function PlansView({
       {/* Assign Subscriber Panel */}
       <section className="bg-white border border-slate-200 rounded-xl p-6">
         <h2 className="font-display text-lg font-semibold text-slate-900">
-          Atribuir ou alterar patente de cliente
+          Atribuir ou alterar plano de cliente
         </h2>
         <p className="text-xs text-slate-500 mt-1">
           Ao mudar o plano, a prioridade do cliente na fila de lavagem e agendamentos é atualizada imediatamente.
@@ -374,7 +490,7 @@ export function PlansView({
               Cliente
             </label>
             <select
-              value={assignCustomerId}
+              value={assignTarget?.id ?? ''}
               onChange={(e) => setAssignCustomerId(e.target.value)}
               className="w-full px-3 py-2.5 text-sm border border-slate-200 rounded-lg bg-white"
             >
@@ -390,16 +506,16 @@ export function PlansView({
           </div>
           <div className="md:col-span-3">
             <label className="block text-xs font-medium text-slate-700 mb-1">
-              Nova patente / plano
+              Novo plano
             </label>
             <select
               value={assignPlanId}
               onChange={(e) => setAssignPlanId(e.target.value as PlanTierId)}
               className="w-full px-3 py-2.5 text-sm border border-slate-200 rounded-lg bg-white"
             >
-              {rankedPlans.map((p, idx) => (
+              {rankedPlans.map((p) => (
                 <option key={p.id} value={p.id}>
-                  Patente {idx + 1} · {p.name} ({formatCurrencyBRL(p.priceMonthly)})
+                  {p.name} — {assignCategoryLabel}: {formatCurrencyBRL(getPlanPriceForCategory(p, assignCategoryKey))}
                 </option>
               ))}
             </select>
@@ -409,11 +525,13 @@ export function PlansView({
               type="button"
               disabled={!assignTarget}
               onClick={() => {
-                if (assignTarget) onAssignCustomerPlan(assignTarget.id, assignPlanId);
+                if (assignTarget) {
+                  onAssignCustomerPlan(assignTarget.id, assignPlanId, assignPaymentMethod);
+                }
               }}
               className={`flex-1 px-4 py-2.5 rounded-lg text-sm font-semibold whitespace-nowrap cursor-pointer disabled:opacity-50 ${themePalette.primaryBtn}`}
             >
-              Ativar patente
+              Ativar plano
             </button>
             {assignTarget && (
               <a
@@ -429,6 +547,17 @@ export function PlansView({
             )}
           </div>
         </div>
+
+        <div className="mt-4 pt-4 border-t border-slate-100 max-w-xl">
+          <PaymentMethodSelector
+            value={assignPaymentMethod}
+            onChange={setAssignPaymentMethod}
+            options={PLAN_PAYMENT_METHODS}
+            label="Forma de pagamento do plano"
+            financialSettings={financialSettings}
+            compact
+          />
+        </div>
       </section>
 
       {/* Edit Plan Modal */}
@@ -441,7 +570,7 @@ export function PlansView({
           <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-xl overflow-hidden">
             <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
               <h2 className="font-display text-lg font-semibold text-slate-900">
-                Editar plano e patente
+                Editar plano
               </h2>
               <button
                 type="button"
@@ -463,35 +592,63 @@ export function PlansView({
                   className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Mensalidade (R$)
+                    Hatch (R$)
                   </label>
                   <input
                     required
                     type="number"
                     min={1}
-                    step="1"
-                    value={editPrice}
-                    onChange={(e) => setEditPrice(Number(e.target.value))}
+                    step="0.01"
+                    value={editPriceHatch}
+                    onChange={(e) => setEditPriceHatch(Number(e.target.value))}
                     className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg font-mono tabular-nums"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Título da patente
+                    SUV (R$)
                   </label>
                   <input
                     required
-                    value={editRankTitle}
-                    onChange={(e) => setEditRankTitle(e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                    type="number"
+                    min={1}
+                    step="0.01"
+                    value={editPriceSuv}
+                    onChange={(e) => setEditPriceSuv(Number(e.target.value))}
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg font-mono tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Picape (R$)
+                  </label>
+                  <input
+                    required
+                    type="number"
+                    min={1}
+                    step="0.01"
+                    value={editPricePicape}
+                    onChange={(e) => setEditPricePicape(Number(e.target.value))}
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg font-mono tabular-nums"
                   />
                 </div>
               </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Destaque do plano
+                </label>
+                <input
+                  required
+                  value={editRankTitle}
+                  onChange={(e) => setEditRankTitle(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                />
+              </div>
               <p className="text-xs text-slate-500">
-                Ao alterar a mensalidade, o ranking de prioridade é recalculado automaticamente (mais caro = Patente 1).
+                Os valores de Hatch, SUV e Picape são atualizados imediatamente em todo o app e na área do cliente.
               </p>
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">

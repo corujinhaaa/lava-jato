@@ -14,6 +14,7 @@ import {
   MessageCircle,
   Navigation,
   QrCode,
+  ShieldCheck,
   Store,
 } from 'lucide-react';
 import { SERVICE_OPTIONS, TIME_SLOTS } from '../data/seed';
@@ -22,9 +23,11 @@ import type {
   Customer,
   CustomerRadarPosition,
   ExtraService,
+  FinancialSettings,
   LoyaltySettings,
   NotificationLog,
   PartnerOffer,
+  PaymentMethod,
   PlanTierId,
   ProximityConfig,
   ServiceReceipt,
@@ -42,11 +45,18 @@ import {
   vectorDistanceMeters,
 } from '../utils/geo';
 import {
+  buildManagementBookingWhatsAppMessage,
+  calcBookingDeposit,
   getClubSecondWashDiscountInfo,
+  getPlanPriceForCategory,
+  getPlanPricesByCategory,
   getPlanRankInfo,
   getPlanServiceDiscountPercent,
   getScreenThemePalette,
+  mapVehicleToPlanCategory,
+  PLAN_CATEGORY_OPTIONS,
   sortPlansByPriority,
+  type PlanPriceCategoryKey,
 } from '../utils/plans';
 import {
   calcVehiclePrice,
@@ -54,9 +64,12 @@ import {
   resolveCustomerVehicleCategory,
 } from '../utils/vehicles';
 import { ScannableQrImage } from './ScannableLoyaltyCard';
+import { MotosView, type MotoBookingPayload } from './MotosView';
 import { UberView } from './UberView';
 import { VehicleCategoriesView } from './VehicleCategoriesView';
 import { ResilientImage } from './ui/ResilientImage';
+import { PWAInstallButton } from './ui/PWAInstallButton';
+import { PaymentMethodSelector } from './ui/PaymentMethodSelector';
 import {
   WalkInServicesView,
   type WalkInOrderPayload,
@@ -75,6 +88,7 @@ interface CustomerPortalViewProps {
   proximityConfig: ProximityConfig;
   radarPositions: Record<string, CustomerRadarPosition>;
   loyaltySettings: LoyaltySettings;
+  financialSettings: FinancialSettings;
   onBookClubAppointment: (input: {
     customerId: string;
     service: string;
@@ -83,7 +97,14 @@ interface CustomerPortalViewProps {
     time: string;
     notes?: string;
     coveredByPlan: boolean;
+    depositRequired?: boolean;
+    depositPercent?: number;
+    depositAmount?: number;
+    remainingAmount?: number;
+    depositPaid?: boolean;
+    depositPaymentMethod?: PaymentMethod;
   }) => void;
+  onBookMoto: (payload: MotoBookingPayload) => void;
   onCreateWalkInOrder: (payload: WalkInOrderPayload) => void;
   onOpenReceipt: (appointmentId: string) => void;
   onOpenQrCard?: (customerId: string) => void;
@@ -95,46 +116,12 @@ interface CustomerPortalViewProps {
     dyMeters: number,
     bypassCooldown?: boolean
   ) => void;
-  onUpgradePlan: (customerId: string, planId: PlanTierId) => void;
+  onUpgradePlan: (
+    customerId: string,
+    planId: PlanTierId,
+    paymentMethod?: PaymentMethod
+  ) => void;
   onRedeemPartnerCoupon: (partnerId: string) => void;
-}
-
-/** Deterministic 7x7 mini QR pattern derived from customer id */
-function MemberQrPattern({ seed }: { seed: string }) {
-  const hash = (x: number, y: number) => {
-    if ((x < 2 && y < 2) || (x > 4 && y < 2) || (x < 2 && y > 4)) return true;
-    let h = 2166136261;
-    for (let i = 0; i < seed.length; i += 1) {
-      h ^= seed.charCodeAt(i);
-      h = Math.imul(h, 16777619);
-    }
-    return ((h ^ (x * 73 + y * 37)) >>> 0) % 3 !== 0;
-  };
-
-  return (
-    <svg
-      viewBox="0 0 70 70"
-      className="w-16 h-16 rounded-lg bg-white p-1.5 shrink-0"
-      role="img"
-      aria-label="Código digital do cartão fidelidade"
-    >
-      {Array.from({ length: 7 }).map((_, y) =>
-        Array.from({ length: 7 }).map((__, x) =>
-          hash(x, y) ? (
-            <rect
-              key={`${x}-${y}`}
-              x={x * 10}
-              y={y * 10}
-              width={8.5}
-              height={8.5}
-              rx={1.5}
-              fill="#0f172a"
-            />
-          ) : null
-        )
-      )}
-    </svg>
-  );
 }
 
 export function CustomerPortalView({
@@ -150,7 +137,9 @@ export function CustomerPortalView({
   proximityConfig,
   radarPositions,
   loyaltySettings,
+  financialSettings,
   onBookClubAppointment,
+  onBookMoto,
   onCreateWalkInOrder,
   onOpenReceipt,
   onOpenQrCard,
@@ -162,12 +151,29 @@ export function CustomerPortalView({
 }: CustomerPortalViewProps) {
   const today = formatTodayISO();
   const [subTab, setSubTab] = useState<
-    'inicio' | 'avulso' | 'categorias' | 'uber' | 'agendar' | 'parceiros' | 'plano'
+    'inicio' | 'avulso' | 'categorias' | 'uber' | 'motos' | 'agendar' | 'parceiros' | 'plano'
   >('inicio');
   const [service, setService] = useState(SERVICE_OPTIONS[1].name);
   const [date, setDate] = useState(today);
   const [time, setTime] = useState('10:00');
   const [notes, setNotes] = useState('');
+  const [depositPaymentMethod, setDepositPaymentMethod] = useState<PaymentMethod>('PIX');
+  const [depositConfirmed, setDepositConfirmed] = useState(false);
+  const [pendingPlanId, setPendingPlanId] = useState<PlanTierId | null>(null);
+  const [planPaymentMethod, setPlanPaymentMethod] = useState<PaymentMethod>('PIX');
+  const [selectedPlanCategoryByCustomer, setSelectedPlanCategoryByCustomer] =
+    useState<Record<string, PlanPriceCategoryKey>>({});
+  const [lastBookingNotice, setLastBookingNotice] = useState<{
+    service: string;
+    date: string;
+    time: string;
+    totalPrice: number;
+    depositAmount: number;
+    remainingAmount: number;
+    depositPaymentMethod?: PaymentMethod;
+    coveredByPlan: boolean;
+    whatsappUrl: string;
+  } | null>(null);
   const [copiedCoupon, setCopiedCoupon] = useState<string | null>(null);
   const [gpsFeedback, setGpsFeedback] = useState<string | null>(null);
 
@@ -229,25 +235,104 @@ export function CustomerPortalView({
     basePrice: adjustedServicePrice,
   });
 
+  const bookingFinalPrice = secondWashDiscount.eligible
+    ? secondWashDiscount.finalPrice
+    : adjustedServicePrice;
+  const bookingCoveredByPlan = Boolean(customer.planId) && !secondWashDiscount.eligible;
+  const bookingDeposit = calcBookingDeposit(bookingFinalPrice, bookingCoveredByPlan);
+  const managementPhone = proximityConfig.managementPhone?.replace(/\D/g, '') || '';
+
+  const depositMethodOptions: PaymentMethod[] = (
+    ['PIX', 'Cartão de Crédito', 'Cartão de Débito', 'Dinheiro'] as PaymentMethod[]
+  ).filter((m) => {
+    if (m === 'PIX') return financialSettings.acceptedMethods.pix;
+    if (m === 'Cartão de Crédito') return financialSettings.acceptedMethods.creditCard;
+    if (m === 'Cartão de Débito') return financialSettings.acceptedMethods.debitCard;
+    if (m === 'Dinheiro') return financialSettings.acceptedMethods.cash;
+    return true;
+  });
+
+  const planMethodOptions: PaymentMethod[] =
+    depositMethodOptions.length > 0
+      ? depositMethodOptions
+      : (['PIX', 'Cartão de Crédito', 'Cartão de Débito', 'Dinheiro'] as PaymentMethod[]);
+
+  const effectiveDepositMethod: PaymentMethod = planMethodOptions.includes(
+    depositPaymentMethod
+  )
+    ? depositPaymentMethod
+    : planMethodOptions[0];
+
+  const effectivePlanMethod: PaymentMethod = planMethodOptions.includes(
+    planPaymentMethod
+  )
+    ? planPaymentMethod
+    : planMethodOptions[0];
+
   const handleBookSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const finalNotes = secondWashDiscount.eligible
-      ? notes.trim()
-        ? `${secondWashDiscount.badgeText} · ${notes.trim()}`
-        : secondWashDiscount.badgeText
-      : notes.trim() || undefined;
+    if (bookingDeposit.required && !depositConfirmed) return;
+
+    const finalNotesParts: string[] = [];
+    if (secondWashDiscount.eligible) finalNotesParts.push(secondWashDiscount.badgeText);
+    if (bookingDeposit.required) {
+      finalNotesParts.push(
+        `Sinal 50% pago (${formatCurrencyBRL(bookingDeposit.depositAmount)} via ${effectiveDepositMethod})`
+      );
+    }
+    if (notes.trim()) finalNotesParts.push(notes.trim());
+    const finalNotes = finalNotesParts.length > 0 ? finalNotesParts.join(' · ') : undefined;
+
     onBookClubAppointment({
       customerId: customer.id,
       service: selectedServiceOpt.name,
-      price: secondWashDiscount.eligible
-        ? secondWashDiscount.finalPrice
-        : adjustedServicePrice,
+      price: bookingFinalPrice,
       date,
       time,
       notes: finalNotes,
-      coveredByPlan: Boolean(customer.planId) && !secondWashDiscount.eligible,
+      coveredByPlan: bookingCoveredByPlan,
+      depositRequired: bookingDeposit.required,
+      depositPercent: bookingDeposit.required ? bookingDeposit.percent : undefined,
+      depositAmount: bookingDeposit.required ? bookingDeposit.depositAmount : undefined,
+      remainingAmount: bookingDeposit.required ? bookingDeposit.remainingAmount : undefined,
+      depositPaid: bookingDeposit.required ? true : undefined,
+      depositPaymentMethod: bookingDeposit.required ? effectiveDepositMethod : undefined,
     });
+
+    const managementMsg = buildManagementBookingWhatsAppMessage({
+      shopName: proximityConfig.shopName,
+      customerName: customer.name,
+      customerPhone: customer.phone,
+      vehicleLabel: `${customer.vehicleModel} · ${customer.vehicleColor}`,
+      plate: customer.plate,
+      service: selectedServiceOpt.name,
+      dateBR: formatDateBR(date),
+      time,
+      totalFormatted: formatCurrencyBRL(bookingFinalPrice),
+      depositFormatted: bookingDeposit.required
+        ? formatCurrencyBRL(bookingDeposit.depositAmount)
+        : undefined,
+      remainingFormatted: bookingDeposit.required
+        ? formatCurrencyBRL(bookingDeposit.remainingAmount)
+        : undefined,
+      depositPaymentMethod: bookingDeposit.required ? effectiveDepositMethod : undefined,
+      coveredByPlan: bookingCoveredByPlan,
+    });
+
+    setLastBookingNotice({
+      service: selectedServiceOpt.name,
+      date,
+      time,
+      totalPrice: bookingFinalPrice,
+      depositAmount: bookingDeposit.depositAmount,
+      remainingAmount: bookingDeposit.remainingAmount,
+      depositPaymentMethod: bookingDeposit.required ? effectiveDepositMethod : undefined,
+      coveredByPlan: bookingCoveredByPlan,
+      whatsappUrl: buildWhatsAppUrl(managementPhone || customer.phone, managementMsg),
+    });
+
     setNotes('');
+    setDepositConfirmed(false);
     setSubTab('inicio');
   };
 
@@ -369,6 +454,49 @@ export function CustomerPortalView({
         </section>
       )}
 
+      {/* Post-Booking Notice with Direct WhatsApp to Management */}
+      {lastBookingNotice && (
+        <section
+          className="rounded-2xl bg-emerald-50 border border-emerald-200 p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+          role="status"
+        >
+          <div className="space-y-1 min-w-0">
+            <p className="text-xs font-semibold text-emerald-800 flex items-center gap-1.5">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              Agendamento concluído · Aguardando confirmação da gestão
+            </p>
+            <h2 className="font-display text-lg font-semibold text-slate-900">
+              {lastBookingNotice.service} · {formatDateBR(lastBookingNotice.date)} às{' '}
+              {lastBookingNotice.time}
+            </h2>
+            <p className="text-xs text-slate-700 leading-relaxed tabular-nums">
+              {lastBookingNotice.depositAmount > 0
+                ? `Sinal de 50% pago: ${formatCurrencyBRL(lastBookingNotice.depositAmount)} (${lastBookingNotice.depositPaymentMethod}). Saldo restante na retirada: ${formatCurrencyBRL(lastBookingNotice.remainingAmount)}. `
+                : 'Serviço coberto pelo seu plano do Clube. '}
+              Envie a notificação no WhatsApp da gestão para confirmar seu atendimento.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <a
+              href={lastBookingNotice.whatsappUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 whitespace-nowrap"
+            >
+              <MessageCircle className="w-4 h-4" />
+              Notificar WhatsApp da gestão
+            </a>
+            <button
+              type="button"
+              onClick={() => setLastBookingNotice(null)}
+              className="px-3 py-2.5 rounded-lg border border-emerald-300 text-emerald-900 text-xs font-semibold hover:bg-emerald-100 cursor-pointer"
+            >
+              Fechar
+            </button>
+          </div>
+        </section>
+      )}
+
       {/* Customer Account Switcher Header */}
       <section className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="min-w-0">
@@ -395,7 +523,7 @@ export function CustomerPortalView({
             <select
               value={customer.id}
               onChange={(e) => onSelectCustomer(e.target.value)}
-              className="px-3 py-2 text-sm font-medium text-slate-900 border border-slate-200 rounded-lg bg-white min-w-[220px]"
+              className="min-h-[48px] sm:min-h-[40px] px-3.5 py-2.5 text-base sm:text-sm font-medium text-slate-900 border border-slate-200 rounded-xl bg-white w-full sm:min-w-[220px]"
             >
               {customers.map((c) => {
                 const r = getPlanRankInfo(c.planId, plans);
@@ -414,8 +542,11 @@ export function CustomerPortalView({
         </div>
       </section>
 
+      {/* Install App Banner on Customer Home (visible only when installable or on iOS Safari) */}
+      <PWAInstallButton variant="banner" />
+
       {/* Customer Sub-Navigation */}
-      <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg overflow-x-auto w-fit max-w-full">
+      <div className="flex items-center gap-1.5 p-1.5 bg-slate-200/70 rounded-xl overflow-x-auto w-full sm:w-fit max-w-full">
         {(
           [
             {
@@ -428,6 +559,7 @@ export function CustomerPortalView({
             { id: 'avulso', label: 'Avulso & Extras' },
             { id: 'categorias', label: 'Categorias de Carros' },
             { id: 'uber', label: 'Uber' },
+            { id: 'motos', label: 'Motos' },
             { id: 'agendar', label: 'Agendar lavagem' },
             { id: 'parceiros', label: 'Clube de Parceiros' },
             { id: 'plano', label: 'Meu plano' },
@@ -437,10 +569,10 @@ export function CustomerPortalView({
             key={tab.id}
             type="button"
             onClick={() => setSubTab(tab.id)}
-            className={`px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`min-h-[44px] sm:min-h-[38px] px-4 sm:px-3.5 py-2.5 sm:py-2 text-xs sm:text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               subTab === tab.id
                 ? 'bg-white text-slate-900 shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
+                : 'text-slate-700 hover:text-slate-900'
             }`}
           >
             {tab.label}
@@ -698,6 +830,10 @@ export function CustomerPortalView({
                           <p className="font-semibold text-slate-900 truncate">{a.service}</p>
                           <p className="text-slate-500 tabular-nums mt-0.5">
                             {formatDateBR(a.date)} às {a.time} · {a.status}
+                            {a.depositPaid && a.depositAmount
+                              ? ` · Sinal 50% pago (${formatCurrencyBRL(a.depositAmount)})`
+                              : ''}
+                            {a.managementConfirmed ? ' · Confirmado pela gestão' : ''}
                             {apptReceipt ? ` · ${apptReceipt.receiptNumber}` : ''}
                           </p>
                         </div>
@@ -739,7 +875,7 @@ export function CustomerPortalView({
               Reservar minha lavagem
             </h2>
             <p className="text-xs text-slate-500 mt-1">
-              Sua patente garante automaticamente sua posição prioritária na fila do {proximityConfig.shopName}. Todos os planos têm duração de 30 dias e as lavagens não se acumulam de um dia para o outro.
+              Seu plano garante automaticamente sua posição prioritária na fila do {proximityConfig.shopName}. Todos os planos têm duração de 30 dias e as lavagens não se acumulam de um dia para o outro.
             </p>
           </div>
 
@@ -817,7 +953,66 @@ export function CustomerPortalView({
               </div>
             )}
 
-            <div className="flex items-center justify-between pt-2">
+            {bookingDeposit.required && (
+              <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-3">
+                <div>
+                  <p className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                    Pagamento obrigatório de 50% para concluir o agendamento
+                  </p>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Após concluir o sinal, envie a notificação no WhatsApp da gestão para confirmar seu horário.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 text-center tabular-nums">
+                  <div className="bg-white border border-slate-200 rounded-lg p-2.5">
+                    <p className="text-[11px] text-slate-500">Valor total</p>
+                    <p className="font-mono text-sm font-semibold text-slate-900">
+                      {formatCurrencyBRL(bookingDeposit.totalPrice)}
+                    </p>
+                  </div>
+                  <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-2.5">
+                    <p className="text-[11px] text-emerald-800">Sinal agora (50%)</p>
+                    <p className="font-mono text-sm font-semibold text-emerald-900">
+                      {formatCurrencyBRL(bookingDeposit.depositAmount)}
+                    </p>
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded-lg p-2.5">
+                    <p className="text-[11px] text-slate-500">Na retirada (50%)</p>
+                    <p className="font-mono text-sm font-semibold text-slate-900">
+                      {formatCurrencyBRL(bookingDeposit.remainingAmount)}
+                    </p>
+                  </div>
+                </div>
+
+                <PaymentMethodSelector
+                  value={effectiveDepositMethod}
+                  onChange={setDepositPaymentMethod}
+                  options={planMethodOptions}
+                  label="Escolha como pagar o sinal (50%)"
+                  financialSettings={financialSettings}
+                />
+
+                <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={depositConfirmed}
+                    onChange={(e) => setDepositConfirmed(e.target.checked)}
+                    className="w-4 h-4 mt-0.5 accent-emerald-600 rounded shrink-0"
+                  />
+                  <span>
+                    Confirmo o pagamento de 50% (
+                    <strong className="font-mono">
+                      {formatCurrencyBRL(bookingDeposit.depositAmount)}
+                    </strong>
+                    ) via {effectiveDepositMethod} para concluir meu agendamento.
+                  </span>
+                </label>
+              </div>
+            )}
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
               <p className="text-xs text-slate-500">
                 Valor ({customerCategoryMeta.shortLabel}):{' '}
                 {secondWashDiscount.eligible ? (
@@ -831,16 +1026,21 @@ export function CustomerPortalView({
                   </>
                 ) : (
                   <strong className="text-slate-900">
-                    {customer.planId ? 'Incluso no plano' : formatCurrencyBRL(adjustedServicePrice)}
+                    {bookingCoveredByPlan
+                      ? 'Incluso no plano'
+                      : formatCurrencyBRL(bookingFinalPrice)}
                   </strong>
                 )}
               </p>
               <button
                 type="submit"
-                className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold cursor-pointer ${palette.primaryBtn}`}
+                disabled={bookingDeposit.required && !depositConfirmed}
+                className={`inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold disabled:opacity-50 cursor-pointer ${palette.primaryBtn}`}
               >
                 <CheckCircle2 className="w-4 h-4" />
-                Confirmar reserva no clube
+                {bookingDeposit.required
+                  ? `Pagar sinal (${formatCurrencyBRL(bookingDeposit.depositAmount)}) e agendar`
+                  : 'Concluir agendamento'}
               </button>
             </div>
           </form>
@@ -918,63 +1118,178 @@ export function CustomerPortalView({
       )}
 
       {/* Sub-tab 4: Customer Plan & Upgrade */}
-      {subTab === 'plano' && (
-        <section className="space-y-4">
-          <div>
-            <h2 className="font-display text-xl font-semibold text-slate-900">
-              Planos e patentes do clube
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Duração de 30 dias em todos os planos. As lavagens não se acumulam de um dia para o outro.
-            </p>
-          </div>
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-            {rankedPlans.map((p, idx) => {
-              const isCurrent = customer.planId === p.id;
-              const pRank = getPlanRankInfo(p.id, plans);
-              return (
-                <article
-                  key={p.id}
-                  className={`rounded-2xl bg-gradient-to-br text-white p-6 flex flex-col justify-between border ${pRank.cardGradientClass}`}
-                >
-                  <div>
-                    <p className="text-xs font-semibold text-white/80">
-                      Patente {idx + 1} · {pRank.priorityLabel}
-                    </p>
-                    <h3 className="font-display text-2xl font-semibold mt-1">{p.name}</h3>
-                    <p className="font-display text-3xl font-semibold tabular-nums mt-4">
-                      {formatCurrencyBRL(p.priceMonthly)}
-                      <span className="text-xs font-normal text-white/70"> / {p.durationDays ?? 30} dias</span>
-                    </p>
-                    <p className="text-xs font-medium text-white/85 mt-2">
-                      {p.nonCumulativeRule ?? 'Duração de 30 dias · Lavagens não acumulam de um dia para o outro'} · 2ª lavagem no mesmo dia: 50% OFF
-                    </p>
-                    <p className="text-xs font-semibold text-white mt-1.5">
-                      +{getPlanServiceDiscountPercent(p.id)}% de desconto em serviços e extras
-                    </p>
-                    <ul className="mt-5 pt-5 border-t border-white/15 space-y-2.5 text-sm text-white/90">
-                      {p.features.map((f) => (
-                        <li key={f} className="flex items-start gap-2">
-                          <Check className="w-4 h-4 shrink-0 mt-0.5 text-white/80" />
-                          <span>{f}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
+      {subTab === 'plano' && (() => {
+        const defaultCatKey = mapVehicleToPlanCategory(customerCategory);
+        const activePlanCategory =
+          selectedPlanCategoryByCustomer[customer.id] ?? defaultCatKey;
+        const setActivePlanCategory = (key: PlanPriceCategoryKey) =>
+          setSelectedPlanCategoryByCustomer((prev) => ({
+            ...prev,
+            [customer.id]: key,
+          }));
+        const activePlanCatMeta =
+          PLAN_CATEGORY_OPTIONS.find((o) => o.key === activePlanCategory) ??
+          PLAN_CATEGORY_OPTIONS[0];
+        return (
+          <section className="space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+              <div>
+                <h2 className="font-display text-xl font-semibold text-slate-900">
+                  Planos do clube
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Preços separados para <strong>Hatch</strong>, <strong>SUV</strong> e <strong>Picape</strong>. Seu veículo está identificado como{' '}
+                  <strong className="text-slate-800">{customerCategoryMeta.shortLabel}</strong>.
+                </p>
+              </div>
+              <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl w-full sm:w-auto">
+                {PLAN_CATEGORY_OPTIONS.map((opt) => (
                   <button
+                    key={opt.key}
                     type="button"
-                    disabled={isCurrent}
-                    onClick={() => onUpgradePlan(customer.id, p.id)}
-                    className="mt-6 w-full py-2.5 px-4 rounded-lg bg-white text-slate-900 text-sm font-semibold hover:bg-slate-100 disabled:bg-white/20 disabled:text-white cursor-pointer"
+                    onClick={() => setActivePlanCategory(opt.key)}
+                    className={`flex-1 sm:flex-none px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                      activePlanCategory === opt.key
+                        ? 'bg-slate-900 text-white shadow-sm'
+                        : 'text-slate-700 hover:text-slate-900'
+                    }`}
                   >
-                    {isCurrent ? 'Plano atual ativo' : `Escolher ${p.name}`}
+                    {opt.shortLabel}
                   </button>
-                </article>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+              {rankedPlans.map((p) => {
+                const isCurrent = customer.planId === p.id;
+                const pRank = getPlanRankInfo(p.id, plans);
+                const catPrices = getPlanPricesByCategory(p);
+                const displayPrice = catPrices[activePlanCategory];
+                return (
+                  <article
+                    key={p.id}
+                    className={`rounded-2xl bg-gradient-to-br text-white p-6 flex flex-col justify-between border ${pRank.cardGradientClass}`}
+                  >
+                    <div>
+                      <p className="text-xs font-semibold text-white/80">
+                        {pRank.priorityLabel}
+                      </p>
+                      <h3 className="font-display text-2xl font-semibold mt-1">{p.name}</h3>
+                      <p className="font-display text-3xl font-semibold tabular-nums mt-4">
+                        {formatCurrencyBRL(displayPrice)}
+                        <span className="text-xs font-normal text-white/75">
+                          {' '}
+                          / {activePlanCatMeta.shortLabel} · {p.durationDays ?? 30} dias
+                        </span>
+                      </p>
+
+                      <div className="mt-3 grid grid-cols-3 gap-1.5 rounded-xl bg-black/25 p-1.5 text-center border border-white/10">
+                        {PLAN_CATEGORY_OPTIONS.map((opt) => {
+                          const active = activePlanCategory === opt.key;
+                          return (
+                            <button
+                              key={opt.key}
+                              type="button"
+                              onClick={() => setActivePlanCategory(opt.key)}
+                              className={`rounded-lg py-1.5 px-1 transition-colors cursor-pointer ${
+                                active ? 'bg-white text-slate-900' : 'text-white/80 hover:bg-white/10'
+                              }`}
+                            >
+                              <p className={`text-[10px] font-medium ${active ? 'text-slate-600' : 'text-white/65'}`}>
+                                {opt.shortLabel}
+                              </p>
+                              <p className="font-mono text-[11px] font-semibold tabular-nums">
+                                {formatCurrencyBRL(catPrices[opt.key])}
+                              </p>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <p className="text-xs font-medium text-white/85 mt-3">
+                        {p.nonCumulativeRule ?? 'Duração de 30 dias · Lavagens não acumulam de um dia para o outro'} · 2ª lavagem no mesmo dia: 50% OFF
+                      </p>
+                      <p className="text-xs font-semibold text-white mt-1.5">
+                        +{getPlanServiceDiscountPercent(p.id)}% de desconto em serviços e extras
+                      </p>
+                      <ul className="mt-5 pt-5 border-t border-white/15 space-y-2.5 text-sm text-white/90">
+                        {p.features.map((f) => (
+                          <li key={f} className="flex items-start gap-2">
+                            <Check className="w-4 h-4 shrink-0 mt-0.5 text-white/80" />
+                            <span>{f}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isCurrent}
+                      onClick={() => setPendingPlanId(p.id)}
+                      className="mt-6 w-full py-2.5 px-4 rounded-lg bg-white text-slate-900 text-sm font-semibold hover:bg-slate-100 disabled:bg-white/20 disabled:text-white cursor-pointer"
+                    >
+                      {isCurrent ? 'Plano atual ativo' : `Escolher ${p.name}`}
+                    </button>
+                  </article>
+                );
+              })}
+            </div>
+
+            {pendingPlanId && customer.planId !== pendingPlanId && (() => {
+              const targetPlan = plans.find((item) => item.id === pendingPlanId);
+              if (!targetPlan) return null;
+              const targetPrice = getPlanPriceForCategory(targetPlan, defaultCatKey);
+              return (
+                <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <h3 className="font-display text-lg font-semibold text-slate-900">
+                        Confirmar assinatura: {targetPlan.name} ({customerCategoryMeta.shortLabel})
+                      </h3>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Valor mensal para seu veículo:{' '}
+                        <strong className="text-slate-900 font-mono">
+                          {formatCurrencyBRL(targetPrice)}
+                        </strong>{' '}
+                        / {targetPlan.durationDays ?? 30} dias. Escolha como deseja efetuar o pagamento.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setPendingPlanId(null)}
+                      className="self-start sm:self-center px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+
+                  <PaymentMethodSelector
+                    value={effectivePlanMethod}
+                    onChange={setPlanPaymentMethod}
+                    options={planMethodOptions}
+                    label="Forma de pagamento do plano"
+                    financialSettings={financialSettings}
+                  />
+
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onUpgradePlan(customer.id, targetPlan.id, effectivePlanMethod);
+                        setPendingPlanId(null);
+                      }}
+                      className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold cursor-pointer ${palette.primaryBtn}`}
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      Confirmar {targetPlan.name} ({effectivePlanMethod})
+                    </button>
+                  </div>
+                </div>
               );
-            })}
-          </div>
-        </section>
-      )}
+            })()}
+          </section>
+        );
+      })()}
       {/* Sub-tab: Walk-in Washes & Extra Services */}
       {subTab === 'avulso' && (
         <WalkInServicesView
@@ -984,6 +1299,7 @@ export function CustomerPortalView({
           lockedCustomerId={customer.id}
           extraServices={extraServices}
           proximityConfig={proximityConfig}
+          financialSettings={financialSettings}
           themePalette={palette}
           onCreateWalkInOrder={onCreateWalkInOrder}
           onOpenQrCard={onOpenQrCard}
@@ -1012,11 +1328,27 @@ export function CustomerPortalView({
           appointments={appointments}
           extraServices={extraServices}
           proximityConfig={proximityConfig}
+          financialSettings={financialSettings}
           themePalette={palette}
           onCreateWalkInOrder={onCreateWalkInOrder}
           onOpenReceipt={onOpenReceipt}
           onOpenQrCard={onOpenQrCard}
           onOpenCategories={() => setSubTab('categorias')}
+        />
+      )}
+
+      {/* Sub-tab: Motos (3 wash types + 50% deposit) */}
+      {subTab === 'motos' && (
+        <MotosView
+          mode="cliente"
+          customers={customers}
+          lockedCustomerId={customer.id}
+          appointments={appointments}
+          proximityConfig={proximityConfig}
+          financialSettings={financialSettings}
+          themePalette={palette}
+          onBookMoto={onBookMoto}
+          onOpenReceipt={onOpenReceipt}
         />
       )}
     </div>

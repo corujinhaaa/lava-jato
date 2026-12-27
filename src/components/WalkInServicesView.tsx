@@ -19,11 +19,13 @@ import type {
   Appointment,
   Customer,
   ExtraService,
+  FinancialSettings,
   PaymentMethod,
   ProximityConfig,
   ServiceReceiptItem,
   VehicleCategory,
 } from '../types/lavajato';
+import { PaymentMethodSelector } from './ui/PaymentMethodSelector';
 import { formatCurrencyBRL, formatPlate, formatTodayISO, makeId } from '../utils/geo';
 import {
   calcPlanServiceDiscount,
@@ -64,6 +66,7 @@ interface WalkInServicesViewProps {
   lockedCustomerId?: string;
   extraServices: ExtraService[];
   proximityConfig: ProximityConfig;
+  financialSettings?: FinancialSettings;
   themePalette: ScreenThemePalette;
   onCreateWalkInOrder: (payload: WalkInOrderPayload) => void;
   onCreateExtraService?: (input: Omit<ExtraService, 'id'>) => void;
@@ -88,6 +91,7 @@ export function WalkInServicesView({
   lockedCustomerId,
   extraServices,
   proximityConfig,
+  financialSettings,
   themePalette,
   onCreateWalkInOrder,
   onCreateExtraService,
@@ -912,22 +916,12 @@ export function WalkInServicesView({
             )}
 
             {/* Payment Method */}
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Forma de pagamento
-              </label>
-              <select
-                value={paymentMethod}
-                onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
-                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
-              >
-                {WALK_IN_PAYMENT_METHODS.map((pm) => (
-                  <option key={pm} value={pm}>
-                    {pm}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <PaymentMethodSelector
+              value={paymentMethod}
+              onChange={setPaymentMethod}
+              options={WALK_IN_PAYMENT_METHODS}
+              financialSettings={financialSettings}
+            />
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">

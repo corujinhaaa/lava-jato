@@ -13,6 +13,13 @@
     color: #0f172a;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    -webkit-tap-highlight-color: transparent;
+    overflow-x: hidden;
+  }
+
+  body {
+    overflow-x: hidden;
+    overscroll-behavior-y: contain;
   }
 
   h1, h2, h3, .font-display {
@@ -22,6 +29,7 @@
 
   button, a, select, input, textarea {
     outline-color: #0284c7;
+    touch-action: manipulation;
   }
 }
 

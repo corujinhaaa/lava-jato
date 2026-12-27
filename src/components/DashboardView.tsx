@@ -1,19 +1,27 @@
 import { useEffect, useState } from 'react';
 import {
   ArrowRight,
+  Award,
   Bell,
+  Bike,
   Cake,
   CalendarPlus,
+  Car,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  CreditCard,
   Crown,
   FileText,
   Gift,
+  LayoutGrid,
+  Lock,
   MapPin,
   MessageCircle,
   Play,
   Sparkles,
+  UserPlus,
+  Wallet,
 } from 'lucide-react';
 import { HERO_CAROUSEL_IMAGES } from '../data/seed';
 import type {
@@ -38,12 +46,15 @@ import {
   getBirthdayStatus,
 } from '../utils/geo';
 import {
+  getPlanPriceForCategory,
   getPlanRankInfo,
   sortAppointmentsByPriority,
   sortPlansByPriority,
   type ScreenThemePalette,
 } from '../utils/plans';
+import { resolveCustomerVehicleCategory } from '../utils/vehicles';
 import { AnimatedOwlLogo } from './ui/AnimatedOwlLogo';
+import { PWAInstallButton } from './ui/PWAInstallButton';
 import { ResilientImage } from './ui/ResilientImage';
 
 interface DashboardViewProps {
@@ -96,7 +107,8 @@ export function DashboardView({
   const activeSubscribers = customers.filter((c) => c.planId !== null);
   const monthlyRecurringRevenue = activeSubscribers.reduce((sum, c) => {
     const plan = plans.find((p) => p.id === c.planId);
-    return sum + (plan?.priceMonthly ?? 0);
+    if (!plan) return sum;
+    return sum + getPlanPriceForCategory(plan, resolveCustomerVehicleCategory(c));
   }, 0);
 
   const readyToRedeem = customers.filter((c) => c.stamps >= loyaltySettings.stampsGoal);
@@ -146,7 +158,7 @@ export function DashboardView({
         aria-roledescription="carrossel"
         aria-label="Galeria de serviços do Coruja Lava Jato"
       >
-        <div className="relative h-72 sm:h-80 lg:h-[360px] w-full overflow-hidden">
+        <div className="relative min-h-[400px] sm:min-h-[340px] lg:min-h-[360px] w-full overflow-hidden flex flex-col justify-between">
           {HERO_CAROUSEL_IMAGES.map((slide, idx) => {
             const isActive = idx === activeSlide;
             return (
@@ -175,35 +187,35 @@ export function DashboardView({
           />
 
           {/* Top Controls: Current slide label + subtle arrow controls */}
-          <div className="absolute top-4 inset-x-4 sm:top-5 sm:inset-x-6 z-20 flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-950/55 backdrop-blur-sm border border-white/15 text-[11px] font-medium text-white/90 tracking-wide">
+          <div className="relative z-20 p-4 sm:p-6 flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-950/55 backdrop-blur-sm border border-white/15 text-[11px] font-medium text-white/90 tracking-wide">
               {currentSlide.label}
             </span>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={goPrevSlide}
                 aria-label="Imagem anterior"
-                className="w-8 h-8 rounded-full bg-slate-950/55 backdrop-blur-sm border border-white/20 text-white/90 hover:bg-slate-950/80 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                className="w-10 h-10 sm:w-8 sm:h-8 rounded-full bg-slate-950/55 backdrop-blur-sm border border-white/20 text-white/90 hover:bg-slate-950/80 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
               >
-                <ChevronLeft className="w-4 h-4" />
+                <ChevronLeft className="w-5 h-5 sm:w-4 sm:h-4" />
               </button>
               <button
                 type="button"
                 onClick={goNextSlide}
                 aria-label="Próxima imagem"
-                className="w-8 h-8 rounded-full bg-slate-950/55 backdrop-blur-sm border border-white/20 text-white/90 hover:bg-slate-950/80 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                className="w-10 h-10 sm:w-8 sm:h-8 rounded-full bg-slate-950/55 backdrop-blur-sm border border-white/20 text-white/90 hover:bg-slate-950/80 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
               >
-                <ChevronRight className="w-4 h-4" />
+                <ChevronRight className="w-5 h-5 sm:w-4 sm:h-4" />
               </button>
             </div>
           </div>
 
-          <div className="absolute inset-0 z-10 flex flex-col justify-end p-6 sm:p-8 lg:p-10 pointer-events-none">
+          <div className="relative z-20 flex flex-col justify-end p-5 pt-8 sm:p-8 lg:p-10">
             <div className="flex items-center gap-3.5 mb-3">
-              <div className="rounded-2xl bg-slate-950/60 backdrop-blur-sm p-1.5 border border-white/20 shadow-lg">
-                <AnimatedOwlLogo size={64} tone="light" />
+              <div className="rounded-2xl bg-slate-950/60 backdrop-blur-sm p-1.5 border border-white/20 shadow-lg shrink-0">
+                <AnimatedOwlLogo size={56} tone="light" />
               </div>
               <p className="text-xs sm:text-sm font-medium text-white/90 tracking-wide">
                 {proximityConfig.shopName} · {themePalette.subtitle}
@@ -212,35 +224,35 @@ export function DashboardView({
             <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
               <div className="max-w-xl">
                 <h1 className="font-display text-2xl sm:text-3xl lg:text-4xl font-semibold text-white tracking-tight leading-tight">
-                  Gestão completa e fila por patente do clube
+                  Gestão completa e fila por plano do clube
                 </h1>
                 <p className="text-sm text-slate-200 mt-2 max-w-lg leading-relaxed">
                   O plano mais caro lidera a prioridade na lavagem e agendamentos do clube. Notifique clientes via WhatsApp ao entrarem no raio de {proximityConfig.radiusMeters} m.
                 </p>
               </div>
-              <div className="flex flex-col items-start md:items-end gap-3 shrink-0 pointer-events-auto">
-                <div className="flex items-center gap-3">
+              <div className="flex flex-col items-stretch sm:items-start md:items-end gap-3 shrink-0 w-full md:w-auto">
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 sm:gap-3 w-full sm:w-auto">
                   <button
                     type="button"
                     onClick={onNewAppointment}
-                    className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${themePalette.primaryBtn}`}
+                    className={`inline-flex items-center justify-center gap-2 min-h-[48px] px-5 py-3 rounded-xl text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${themePalette.primaryBtn}`}
                   >
-                    <CalendarPlus className="w-4 h-4" />
+                    <CalendarPlus className="w-5 h-5" />
                     Novo Agendamento
                   </button>
                   <button
                     type="button"
                     onClick={() => onNavigate('proximidade')}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-white/15 backdrop-blur-sm text-white text-sm font-medium hover:bg-white/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex items-center justify-center gap-2 min-h-[48px] px-4 py-3 rounded-xl bg-white/15 backdrop-blur-sm text-white text-sm font-semibold hover:bg-white/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    <MapPin className="w-4 h-4" />
+                    <MapPin className="w-5 h-5" />
                     Radar 1000m
                   </button>
                 </div>
 
                 {/* Carousel slide indicators */}
                 <div
-                  className="flex items-center gap-2"
+                  className="flex items-center gap-2 self-center md:self-end"
                   role="tablist"
                   aria-label="Selecionar imagem de fundo"
                 >
@@ -254,10 +266,10 @@ export function DashboardView({
                         aria-selected={active}
                         aria-label={`Ver slide: ${slide.label}`}
                         onClick={() => setActiveSlide(idx)}
-                        className={`h-1.5 rounded-full transition-all duration-300 cursor-pointer ${
+                        className={`h-2 sm:h-1.5 rounded-full transition-all duration-300 cursor-pointer ${
                           active
-                            ? 'w-7 bg-white'
-                            : 'w-2 bg-white/45 hover:bg-white/75'
+                            ? 'w-8 sm:w-7 bg-white'
+                            : 'w-2.5 sm:w-2 bg-white/45 hover:bg-white/75'
                         }`}
                       />
                     );
@@ -269,11 +281,134 @@ export function DashboardView({
         </div>
       </section>
 
+      {/* Install App Banner on Home Screen (visible only when installable or on iOS Safari) */}
+      <PWAInstallButton variant="banner" />
+
+      {/* Mobile & Quick Owner Shortcuts (keeps Caixa & other tools 1 tap away alongside the 4-button bottom bar) */}
+      <section aria-label="Acesso rápido do dono" className="space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="font-display text-base font-semibold text-slate-900">
+            Acesso rápido
+          </h2>
+          <span className="text-xs text-slate-500">Toque para abrir</span>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-4 gap-2.5 sm:gap-3">
+          <button
+            type="button"
+            onClick={() => onNavigate('clientes')}
+            className="min-h-[56px] flex items-center gap-3 px-4 py-3 rounded-xl bg-white border border-slate-200 text-left hover:bg-slate-50 active:scale-[0.99] transition cursor-pointer"
+          >
+            <span className="w-10 h-10 rounded-lg bg-sky-50 text-sky-700 flex items-center justify-center shrink-0">
+              <UserPlus className="w-5 h-5" />
+            </span>
+            <span className="min-w-0">
+              <span className="block text-sm font-semibold text-slate-900 leading-tight truncate">
+                Clientes
+              </span>
+              <span className="block text-[11px] text-slate-500 truncate">
+                + Novo cadastro
+              </span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('financeiro')}
+            className="min-h-[56px] flex items-center gap-3 px-4 py-3 rounded-xl bg-white border border-slate-200 text-left hover:bg-slate-50 active:scale-[0.99] transition cursor-pointer"
+          >
+            <span className="w-10 h-10 rounded-lg bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
+              <Wallet className="w-5 h-5" />
+            </span>
+            <span className="min-w-0">
+              <span className="inline-flex items-center gap-1 text-sm font-semibold text-slate-900 leading-tight truncate">
+                Caixa
+                <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+              </span>
+              <span className="block text-[11px] text-slate-500 truncate">
+                Acesso com senha
+              </span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('planos')}
+            className="min-h-[56px] flex items-center gap-3 px-4 py-3 rounded-xl bg-white border border-slate-200 text-left hover:bg-slate-50 active:scale-[0.99] transition cursor-pointer"
+          >
+            <span className="w-10 h-10 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+              <CreditCard className="w-5 h-5" />
+            </span>
+            <span className="min-w-0">
+              <span className="block text-sm font-semibold text-slate-900 leading-tight truncate">
+                Planos
+              </span>
+              <span className="block text-[11px] text-slate-500 truncate">
+                Clube mensal
+              </span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('fidelidade')}
+            className="min-h-[56px] flex items-center gap-3 px-4 py-3 rounded-xl bg-white border border-slate-200 text-left hover:bg-slate-50 active:scale-[0.99] transition cursor-pointer"
+          >
+            <span className="w-10 h-10 rounded-lg bg-purple-50 text-purple-700 flex items-center justify-center shrink-0">
+              <Award className="w-5 h-5" />
+            </span>
+            <span className="min-w-0">
+              <span className="block text-sm font-semibold text-slate-900 leading-tight truncate">
+                Fidelidade
+              </span>
+              <span className="block text-[11px] text-slate-500 truncate">
+                QR e parceiros
+              </span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('uber')}
+            className="lg:hidden min-h-[52px] flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-white border border-slate-200 text-left hover:bg-slate-50 active:scale-[0.99] transition cursor-pointer"
+          >
+            <Car className="w-5 h-5 text-slate-700 shrink-0" />
+            <span className="text-sm font-semibold text-slate-900 truncate">Uber</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('motos')}
+            className="lg:hidden min-h-[52px] flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-white border border-slate-200 text-left hover:bg-slate-50 active:scale-[0.99] transition cursor-pointer"
+          >
+            <Bike className="w-5 h-5 text-slate-700 shrink-0" />
+            <span className="text-sm font-semibold text-slate-900 truncate">Motos</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('categorias')}
+            className="lg:hidden min-h-[52px] flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-white border border-slate-200 text-left hover:bg-slate-50 active:scale-[0.99] transition cursor-pointer"
+          >
+            <LayoutGrid className="w-5 h-5 text-slate-700 shrink-0" />
+            <span className="text-sm font-semibold text-slate-900 truncate">Carros</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('proximidade')}
+            className="lg:hidden min-h-[52px] flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-white border border-slate-200 text-left hover:bg-slate-50 active:scale-[0.99] transition cursor-pointer"
+          >
+            <MapPin className="w-5 h-5 text-slate-700 shrink-0" />
+            <span className="text-sm font-semibold text-slate-900 truncate">Radar 1000m</span>
+          </button>
+        </div>
+      </section>
+
       {/* 4-Column Full-Width KPI Strip */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200/90 rounded-xl p-5">
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="bg-white border border-slate-200/90 rounded-xl p-4 sm:p-5">
           <p className="text-xs font-medium text-slate-500">Agendamentos hoje</p>
-          <p className="font-display text-3xl font-semibold text-slate-900 mt-2 tabular-nums">
+          <p className="font-display text-2xl sm:text-3xl font-semibold text-slate-900 mt-1.5 sm:mt-2 tabular-nums">
             {todayAppointments.length}
           </p>
           <p className="text-xs text-slate-500 mt-1 tabular-nums">
@@ -282,9 +417,9 @@ export function DashboardView({
           </p>
         </div>
 
-        <div className="bg-white border border-slate-200/90 rounded-xl p-5">
+        <div className="bg-white border border-slate-200/90 rounded-xl p-4 sm:p-5">
           <p className="text-xs font-medium text-slate-500">Clientes no banco</p>
-          <p className="font-display text-3xl font-semibold text-slate-900 mt-2 tabular-nums">
+          <p className="font-display text-2xl sm:text-3xl font-semibold text-slate-900 mt-1.5 sm:mt-2 tabular-nums">
             {customers.length}
           </p>
           <p className="text-xs text-slate-500 mt-1 tabular-nums">
@@ -292,9 +427,9 @@ export function DashboardView({
           </p>
         </div>
 
-        <div className="bg-white border border-slate-200/90 rounded-xl p-5">
-          <p className="text-xs font-medium text-slate-500">Receita recorrente mensal</p>
-          <p className="font-display text-3xl font-semibold text-slate-900 mt-2 tabular-nums">
+        <div className="bg-white border border-slate-200/90 rounded-xl p-4 sm:p-5">
+          <p className="text-xs font-medium text-slate-500">Receita mensal</p>
+          <p className="font-display text-xl sm:text-3xl font-semibold text-slate-900 mt-1.5 sm:mt-2 tabular-nums break-words">
             {formatCurrencyBRL(monthlyRecurringRevenue)}
           </p>
           <p className="text-xs text-slate-500 mt-1 tabular-nums">
@@ -302,9 +437,9 @@ export function DashboardView({
           </p>
         </div>
 
-        <div className="bg-white border border-slate-200/90 rounded-xl p-5">
+        <div className="bg-white border border-slate-200/90 rounded-xl p-4 sm:p-5">
           <p className="text-xs font-medium text-slate-500">Raio {proximityConfig.radiusMeters} m ativo</p>
-          <p className="font-display text-3xl font-semibold text-slate-900 mt-2 tabular-nums">
+          <p className="font-display text-2xl sm:text-3xl font-semibold text-slate-900 mt-1.5 sm:mt-2 tabular-nums">
             {insideRadiusCount}
           </p>
           <p className="text-xs text-slate-500 mt-1 tabular-nums">
@@ -322,7 +457,7 @@ export function DashboardView({
                 Fila de lavagem por prioridade do clube
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Ordenada automaticamente pela patente mais alta (plano mais caro) e agendamentos pelo clube.
+                Ordenada automaticamente pelo plano mais alto e agendamentos pelo clube.
               </p>
             </div>
             <button
@@ -560,7 +695,7 @@ export function DashboardView({
             <div className="flex items-center justify-between gap-2">
               <h2 className="font-display text-base font-semibold text-slate-900 flex items-center gap-2">
                 <Crown className="w-4 h-4 text-amber-600" />
-                Patentes do Clube
+                Planos do Clube
               </h2>
               <button
                 type="button"
@@ -590,7 +725,7 @@ export function DashboardView({
                     </div>
                     <div className="text-right shrink-0">
                       <p className="font-mono text-xs font-semibold text-slate-900 tabular-nums">
-                        {formatCurrencyBRL(plan.priceMonthly)}
+                        a partir de {formatCurrencyBRL(getPlanPriceForCategory(plan, 'hatch'))}
                       </p>
                       <p className="text-[11px] text-slate-500 tabular-nums">
                         {count} {count === 1 ? 'membro' : 'membros'}

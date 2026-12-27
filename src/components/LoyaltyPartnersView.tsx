@@ -59,46 +59,6 @@ const PARTNER_CATEGORIES: Array<'Todos' | PartnerCategory> = [
   'Restaurante',
 ];
 
-/** Deterministic 7x7 mini QR-like SVG matrix derived from customer id */
-function MemberQrPattern({ seed }: { seed: string }) {
-  const hash = (x: number, y: number) => {
-    // Fixed corner finder blocks
-    if ((x < 2 && y < 2) || (x > 4 && y < 2) || (x < 2 && y > 4)) return true;
-    let h = 2166136261;
-    for (let i = 0; i < seed.length; i += 1) {
-      h ^= seed.charCodeAt(i);
-      h = Math.imul(h, 16777619);
-    }
-    const bit = ((h ^ (x * 73 + y * 37)) >>> 0) % 3;
-    return bit !== 0;
-  };
-
-  return (
-    <svg
-      viewBox="0 0 70 70"
-      className="w-16 h-16 rounded-lg bg-white p-1.5 shrink-0"
-      role="img"
-      aria-label="Código digital do cartão fidelidade"
-    >
-      {Array.from({ length: 7 }).map((_, y) =>
-        Array.from({ length: 7 }).map((__, x) =>
-          hash(x, y) ? (
-            <rect
-              key={`${x}-${y}`}
-              x={x * 10}
-              y={y * 10}
-              width={8.5}
-              height={8.5}
-              rx={1.5}
-              fill="#0f172a"
-            />
-          ) : null
-        )
-      )}
-    </svg>
-  );
-}
-
 export function LoyaltyPartnersView({
   customers,
   partners,
@@ -410,7 +370,7 @@ export function LoyaltyPartnersView({
                 <div className="flex items-center justify-between">
                   <span>Multiplicador do plano</span>
                   <span className="font-medium text-slate-900">
-                    {selectedPlan?.stampsMultiplier === 2 ? '2x selos (Prime/Black)' : '1x selo por lavagem'}
+                    {selectedPlan?.stampsMultiplier === 2 ? '2x selos (Esmeralda/Black)' : '1x selo por lavagem'}
                   </span>
                 </div>
                 <div className="flex items-center justify-between">

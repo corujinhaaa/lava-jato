@@ -23,10 +23,12 @@ import type {
   Customer,
   LoyaltySettings,
   NotificationLog,
+  PaymentMethod,
   ProximityConfig,
   ServiceReceipt,
   SubscriptionPlan,
 } from '../types/lavajato';
+import { PaymentMethodSelector } from './ui/PaymentMethodSelector';
 import {
   buildWhatsAppUrl,
   formatCurrencyBRL,
@@ -34,6 +36,7 @@ import {
   formatTodayISO,
 } from '../utils/geo';
 import {
+  buildCustomerConfirmedWhatsAppMessage,
   calcPlanServiceDiscount,
   getClubSecondWashDiscountInfo,
   getPlanRankInfo,
@@ -60,6 +63,7 @@ interface AppointmentsViewProps {
   onCreateAppointment: (input: Omit<Appointment, 'id' | 'createdAt' | 'stampAwarded'>) => void;
   onUpdateAppointment: (id: string, input: Partial<Appointment>) => void;
   onUpdateStatus: (id: string, status: AppointmentStatus) => void;
+  onConfirmAppointment: (appointmentId: string) => void;
   onNotifyCarReady: (appointmentId: string) => void;
   onOpenReceipt: (appointmentId: string) => void;
   onDeleteAppointment: (id: string) => void;
@@ -161,6 +165,7 @@ export function AppointmentsView({
   onCreateAppointment,
   onUpdateAppointment,
   onUpdateStatus,
+  onConfirmAppointment,
   onNotifyCarReady,
   onOpenReceipt,
   onDeleteAppointment,
@@ -188,6 +193,7 @@ export function AppointmentsView({
   const [status, setStatus] = useState<AppointmentStatus>('Confirmado');
   const [bookingSource, setBookingSource] = useState<BookingSource>('clube');
   const [coveredByPlan, setCoveredByPlan] = useState(false);
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('PIX');
   const [vipFastTrack, setVipFastTrack] = useState(false);
   const [notes, setNotes] = useState('');
 
@@ -359,6 +365,7 @@ export function AppointmentsView({
     setStatus('Confirmado');
     setBookingSource(first?.planId ? 'clube' : 'balcao');
     setCoveredByPlan(Boolean(first?.planId) && !discount.eligible);
+    setPaymentMethod('PIX');
     setVipFastTrack(first?.planId === 'black');
     setNotes('');
     onOpenCreateModal();
@@ -374,6 +381,7 @@ export function AppointmentsView({
     setStatus(appt.status);
     setBookingSource(appt.bookingSource ?? 'balcao');
     setCoveredByPlan(appt.coveredByPlan);
+    setPaymentMethod(appt.depositPaymentMethod ?? 'PIX');
     setVipFastTrack(Boolean(appt.vipFastTrack));
     setNotes(appt.notes ?? '');
     onOpenCreateModal();
@@ -456,6 +464,7 @@ export function AppointmentsView({
       bookingSource,
       priorityPlanId: c.planId,
       coveredByPlan,
+      depositPaymentMethod: coveredByPlan ? 'Plano do Clube' : paymentMethod,
       vipFastTrack,
       notes: finalNotes,
     };
@@ -475,7 +484,19 @@ export function AppointmentsView({
     if (appt.status === 'Concluído' || appt.status === 'Em lavagem') {
       return `Olá, ${first}! Seu ${customer.vehicleModel} (${customer.plate}) está sendo finalizado com atendimento ${rank.priorityLabel.toLowerCase()} no ${proximityConfig.shopName}. Selos atuais: ${customer.stamps}/${loyaltySettings.stampsGoal}.`;
     }
-    return `Olá, ${first}! Confirmamos seu agendamento ${appt.bookingSource === 'clube' ? 'pelo Clube ' : ''}(${rank.rankLabel}) no ${proximityConfig.shopName}: ${appt.service} em ${formatDateBR(appt.date)} às ${appt.time} (${customer.plate}). Te esperamos!`;
+    return buildCustomerConfirmedWhatsAppMessage({
+      shopName: proximityConfig.shopName,
+      customerFirstName: first,
+      vehicleLabel: appt.vehicleLabel,
+      plate: appt.plate,
+      service: appt.service,
+      dateBR: formatDateBR(appt.date),
+      time: appt.time,
+      depositPaid: appt.depositPaid,
+      remainingFormatted:
+        appt.remainingAmount !== undefined ? formatCurrencyBRL(appt.remainingAmount) : undefined,
+      coveredByPlan: appt.coveredByPlan,
+    });
   };
 
   const showModal = isCreateModalOpen || editingId !== null;
@@ -496,9 +517,9 @@ export function AppointmentsView({
       return selectedFormRank.rankOrder < otherRank;
     });
     if (lowerRankBooked) {
-      return `Há uma reserva de patente inferior (${lowerRankBooked.customerName}) nesse horário. Como ${selectedFormRank.rankLabel} tem prioridade maior, este agendamento ficará à frente na fila.`;
+      return `Há uma reserva de plano com prioridade inferior (${lowerRankBooked.customerName}) nesse horário. Como ${selectedFormRank.rankLabel} tem prioridade maior, este agendamento ficará à frente na fila.`;
     }
-    return `Já existe ${sameSlot.length} reserva(s) nesse horário (${sameSlot.map((s) => s.customerName).join(', ')}). A ordem será definida pela patente do clube.`;
+    return `Já existe ${sameSlot.length} reserva(s) nesse horário (${sameSlot.map((s) => s.customerName).join(', ')}). A ordem será definida pelo plano do clube.`;
   }, [appointments, customers, date, editingId, plans, selectedFormRank, time, showModal]);
 
   const renderAppointmentsTable = (list: Appointment[], emptyTitle: string, emptyDesc: string, emptyActionDate?: string) => (
@@ -526,7 +547,7 @@ export function AppointmentsView({
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
                 <th className="px-5 py-3">Ordem / Data</th>
-                <th className="px-5 py-3">Cliente / Patente</th>
+                <th className="px-5 py-3">Cliente / Plano</th>
                 <th className="px-5 py-3">Serviço / Origem</th>
                 <th className="px-5 py-3">Status</th>
                 <th className="px-5 py-3 text-right">Valor</th>
@@ -575,7 +596,22 @@ export function AppointmentsView({
                       <p className="text-xs text-slate-500 mt-0.5">
                         {appt.bookingSource === 'clube' ? 'Agendado pelo Clube' : 'Balcão'} ·{' '}
                         {appt.coveredByPlan ? 'Coberto pelo plano' : 'Avulso'}
+                        {appt.depositPaid && appt.depositAmount
+                          ? ` · Sinal 50% pago (${formatCurrencyBRL(appt.depositAmount)})`
+                          : ''}
+                        {appt.depositPaid && appt.remainingAmount !== undefined && appt.remainingAmount > 0
+                          ? ` · Resta ${formatCurrencyBRL(appt.remainingAmount)}`
+                          : ''}
                       </p>
+                      {appt.managementConfirmed ? (
+                        <p className="text-[11px] font-medium text-emerald-700 mt-0.5">
+                          Confirmado pela gestão · pronto para aviso ao cliente
+                        </p>
+                      ) : appt.status === 'Pendente' ? (
+                        <p className="text-[11px] font-medium text-amber-700 mt-0.5">
+                          Aguardando confirmação da gestão
+                        </p>
+                      ) : null}
                     </td>
                     <td className="px-5 py-3.5 whitespace-nowrap">
                       <select
@@ -617,6 +653,19 @@ export function AppointmentsView({
                     </td>
                     <td className="px-5 py-3.5 whitespace-nowrap text-right">
                       <div className="inline-flex items-center justify-end gap-1.5">
+                        {(appt.status === 'Pendente' || !appt.managementConfirmed) &&
+                          appt.status !== 'Cancelado' &&
+                          appt.status !== 'Concluído' && (
+                            <button
+                              type="button"
+                              onClick={() => onConfirmAppointment(appt.id)}
+                              className="inline-flex items-center gap-1 px-2.5 h-[36px] rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 text-xs font-semibold transition-colors cursor-pointer"
+                              title="Confirmar agendamento pela gestão e liberar aviso no WhatsApp do cliente"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              Confirmar
+                            </button>
+                          )}
                         <button
                           type="button"
                           onClick={() => onOpenReceipt(appt.id)}
@@ -728,7 +777,7 @@ export function AppointmentsView({
             Agendamentos & Prioridade
           </h1>
           <p className="text-sm text-slate-500 mt-1">
-            Visualize os dias do mês e os serviços agendados. Membros de patentes mais altas têm prioridade na fila.
+            Visualize os dias do mês e os serviços agendados. Membros de planos superiores têm prioridade na fila.
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
@@ -805,7 +854,7 @@ export function AppointmentsView({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Ordenar: Patente
+              Ordenar: Plano
             </button>
             <button
               type="button"
@@ -1247,9 +1296,19 @@ export function AppointmentsView({
                     onChange={(e) => setVipFastTrack(e.target.checked)}
                     className="w-4 h-4 accent-amber-600 rounded"
                   />
-                  Passe rápido VIP (sobe à frente na mesma patente)
+                  Passe rápido VIP (sobe à frente no mesmo plano)
                 </label>
               </div>
+
+              {!coveredByPlan && (
+                <PaymentMethodSelector
+                  value={paymentMethod}
+                  onChange={setPaymentMethod}
+                  options={['PIX', 'Cartão de Crédito', 'Cartão de Débito', 'Dinheiro'] as PaymentMethod[]}
+                  label="Forma de pagamento"
+                  compact
+                />
+              )}
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">

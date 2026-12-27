@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Award,
+  Bike,
   CalendarDays,
   CalendarPlus,
   Car,
@@ -37,6 +38,9 @@ import { LoyaltyScannerModal } from './components/LoyaltyScannerModal';
 import { ReceiptModal } from './components/ReceiptModal';
 import { PrintableLoyaltyCardModal } from './components/ScannableLoyaltyCard';
 import { AnimatedOwlLogo } from './components/ui/AnimatedOwlLogo';
+import { OfflineIndicator } from './components/ui/OfflineIndicator';
+import { PWAInstallButton } from './components/ui/PWAInstallButton';
+import { MotosView, type MotoBookingPayload } from './components/MotosView';
 import { UberView } from './components/UberView';
 import { VehicleCategoriesView } from './components/VehicleCategoriesView';
 import {
@@ -58,6 +62,7 @@ import type {
   NotificationLog,
   NotificationType,
   PartnerOffer,
+  PaymentMethod,
   PlanTierId,
   ProximityConfig,
   ScreenThemeId,
@@ -68,6 +73,8 @@ import {
   buildBirthdayCouponCode,
   buildBirthdayMessage,
   buildWhatsAppUrl,
+  formatCurrencyBRL,
+  formatDateBR,
   formatTodayISO,
   interpolateTemplate,
   isCooldownActive,
@@ -76,6 +83,10 @@ import {
   vectorDistanceMeters,
 } from './utils/geo';
 import {
+  buildCustomerConfirmedWhatsAppMessage,
+  buildManagementBookingWhatsAppMessage,
+  DEFAULT_PLAN_CATEGORY_PRICES,
+  getPlanPriceForCategory,
   getPlanRankInfo,
   getScreenThemePalette,
   sortPlansByPriority,
@@ -108,11 +119,24 @@ const NAV_ITEMS: Array<{
   { id: 'avulso', label: 'Avulso & Extras', shortLabel: 'Avulso', icon: Sparkles },
   { id: 'categorias', label: 'Categorias de Carros', shortLabel: 'Carros', icon: LayoutGrid },
   { id: 'uber', label: 'Uber', shortLabel: 'Uber', icon: Car },
+  { id: 'motos', label: 'Motos', shortLabel: 'Motos', icon: Bike },
   { id: 'clientes', label: 'Clientes', shortLabel: 'Clientes', icon: Users },
   { id: 'fidelidade', label: 'Fidelidade & Parceiros', shortLabel: 'Clube', icon: Award },
-  { id: 'planos', label: 'Planos & Patentes', shortLabel: 'Planos', icon: CreditCard },
+  { id: 'planos', label: 'Planos', shortLabel: 'Planos', icon: CreditCard },
   { id: 'financeiro', label: 'Financeiro', shortLabel: 'Caixa', icon: Wallet },
   { id: 'proximidade', label: 'Radar 1000 m', shortLabel: 'Radar', icon: Radar },
+];
+
+/** Fixed 4-button bottom navigation bar displayed for the Owner (ADM) on mobile */
+const MOBILE_BOTTOM_NAV_ITEMS: Array<{
+  id: NavSection;
+  label: string;
+  icon: typeof LayoutDashboard;
+}> = [
+  { id: 'dashboard', label: 'Início', icon: LayoutDashboard },
+  { id: 'clientes', label: 'Clientes', icon: Users },
+  { id: 'avulso', label: 'Lançar Lavagem', icon: Sparkles },
+  { id: 'agendamentos', label: 'Agendamentos', icon: CalendarDays },
 ];
 
 /** Normalizes older cached payloads so newly added rank/color/notification fields always exist */
@@ -124,11 +148,28 @@ function hydrateAppData(raw: Partial<AppData> | null | undefined): AppData {
 
   const mergedPlans: SubscriptionPlan[] = raw.plans.map((p) => {
     const seedPlan = seed.plans.find((sp) => sp.id === p.id);
+    const isLegacyPricing = !p.pricesByCategory;
+    const isLegacyPrimeName = p.id === 'prime' && p.name.toLowerCase() === 'prime';
+    const isLegacyBlackName = p.id === 'black' && p.name.toLowerCase() === 'black ilimitado';
+    const defaultPrices = DEFAULT_PLAN_CATEGORY_PRICES[p.id] ?? {
+      hatch: p.priceMonthly,
+      suv: p.priceMonthly,
+      picape: p.priceMonthly,
+    };
+    const nextPrices = isLegacyPricing ? defaultPrices : p.pricesByCategory!;
     return {
       ...(seedPlan ?? seed.plans[0]),
       ...p,
+      name: isLegacyPrimeName ? 'Esmeralda' : isLegacyBlackName ? 'Black' : p.name,
+      rankTitle:
+        isLegacyPrimeName
+          ? 'Esmeralda'
+          : isLegacyBlackName
+            ? 'Black'
+            : p.rankTitle ?? seedPlan?.rankTitle ?? p.name,
+      priceMonthly: isLegacyPricing ? defaultPrices.hatch : p.priceMonthly,
+      pricesByCategory: nextPrices,
       colorKey: p.colorKey ?? seedPlan?.colorKey ?? 'sky',
-      rankTitle: p.rankTitle ?? seedPlan?.rankTitle ?? p.name,
       priorityDescription: p.priorityDescription ?? seedPlan?.priorityDescription ?? '',
       durationDays: p.durationDays ?? seedPlan?.durationDays ?? 30,
       nonCumulativeRule:
@@ -157,6 +198,8 @@ function hydrateAppData(raw: Partial<AppData> | null | undefined): AppData {
       seed.proximityConfig.razaoSocial ??
       'Coruja Lava Jato & Estética Automotiva LTDA',
     cnpj: rawConfig.cnpj ?? seed.proximityConfig.cnpj ?? '00.000.000/0001-00',
+    managementPhone:
+      rawConfig.managementPhone ?? seed.proximityConfig.managementPhone ?? '11999990000',
   };
 
   const migratedCustomers: Customer[] = raw.customers.map((c) => {
@@ -225,10 +268,9 @@ export default function App() {
   const [data, setData] = useState<AppData>(loadCachedData);
   const [appMode, setAppMode] = useState<AppViewMode>('adm');
   const [activeSection, setActiveSection] = useState<NavSection>('dashboard');
-  const [portalCustomerId, setPortalCustomerId] = useState<string>(() => {
-    const initial = loadCachedData();
-    return initial.customers[0]?.id ?? '';
-  });
+  const [portalCustomerId, setPortalCustomerId] = useState<string>(
+    () => data.customers[0]?.id ?? ''
+  );
   const [createApptModalOpen, setCreateApptModalOpen] = useState(false);
   const [activeReceiptModal, setActiveReceiptModal] = useState<ServiceReceipt | null>(null);
   const [activeQrCardCustomerId, setActiveQrCardCustomerId] = useState<string | null>(null);
@@ -261,7 +303,11 @@ export default function App() {
               hydrated.customers.some((c) => c.id === prev) ? prev : hydrated.customers[0].id
             );
           }
-          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(hydrated));
+          try {
+            window.localStorage.setItem(STORAGE_KEY, JSON.stringify(hydrated));
+          } catch {
+            // Ignore restricted storage or quota errors without flagging server offline
+          }
         } else {
           const initial = loadCachedData();
           void fetch('/api/db', {
@@ -392,7 +438,7 @@ export default function App() {
       items: getDefaultBreakdownForService(appt.service, appt.price),
       totalPrice: appt.price,
       coveredByPlan: appt.coveredByPlan,
-      paymentMethod: appt.coveredByPlan ? 'Plano do Clube' : 'PIX',
+      paymentMethod: appt.coveredByPlan ? 'Plano do Clube' : (appt.depositPaymentMethod ?? 'PIX'),
       shopName: config.shopName,
       razaoSocial:
         config.razaoSocial ?? 'Coruja Lava Jato & Estética Automotiva LTDA',
@@ -782,6 +828,12 @@ export default function App() {
     notes?: string;
     coveredByPlan: boolean;
     useBirthdayFreeWash?: boolean;
+    depositRequired?: boolean;
+    depositPercent?: number;
+    depositAmount?: number;
+    remainingAmount?: number;
+    depositPaid?: boolean;
+    depositPaymentMethod?: PaymentMethod;
   }) => {
     const c = data.customers.find((item) => item.id === input.customerId);
     if (!c) return;
@@ -797,26 +849,92 @@ export default function App() {
         ? `${couponTag} · ${input.notes}`
         : couponTag
       : input.notes;
+    const nowISO = new Date().toISOString();
+    const finalPrice = input.useBirthdayFreeWash ? 0 : input.price;
+    const hasPaidDeposit = Boolean(input.depositPaid && (input.depositAmount ?? 0) > 0);
+    const apptId = makeId('ag');
+
     const next: Appointment = {
-      id: makeId('ag'),
+      id: apptId,
       customerId: c.id,
       customerName: c.name,
       vehicleLabel: `${c.vehicleModel} · ${c.vehicleColor}`,
       vehicleCategory: resolveCustomerVehicleCategory(c),
       plate: c.plate,
       service: input.service,
-      price: input.useBirthdayFreeWash ? 0 : input.price,
+      price: finalPrice,
       date: input.date,
       time: input.time,
-      status: 'Confirmado',
+      status: 'Pendente',
       coveredByPlan: input.coveredByPlan,
       stampAwarded: false,
       bookingSource: 'clube',
       priorityPlanId: c.planId,
       vipFastTrack: rank.rankOrder === 1,
+      depositRequired: input.depositRequired,
+      depositPercent: input.depositPercent,
+      depositAmount: input.depositAmount,
+      remainingAmount: input.remainingAmount,
+      depositPaid: input.depositPaid,
+      depositPaymentMethod: input.depositPaymentMethod,
+      depositPaidAt: hasPaidDeposit ? nowISO : undefined,
+      managementConfirmed: false,
+      managementWhatsappNotifiedAt: nowISO,
       notes: finalNotes,
-      createdAt: new Date().toISOString(),
+      createdAt: nowISO,
     };
+
+    const depositEntry: FinancialEntry | null = hasPaidDeposit
+      ? {
+          id: makeId('fin'),
+          type: 'receita',
+          description: `Sinal 50% — ${input.service} (${c.name})`,
+          category: 'Avulso & Extras',
+          amount: Number((input.depositAmount ?? 0).toFixed(2)),
+          date: input.date,
+          paymentMethod: input.depositPaymentMethod ?? 'PIX',
+          status: 'Pago',
+          referenceId: apptId,
+          notes: `Sinal antecipado do agendamento (${formatDateBR(input.date)} às ${input.time}). Restante: ${formatCurrencyBRL(input.remainingAmount ?? 0)}.`,
+          createdAt: nowISO,
+        }
+      : null;
+
+    const managementMsg = buildManagementBookingWhatsAppMessage({
+      shopName: data.proximityConfig.shopName,
+      customerName: c.name,
+      customerPhone: c.phone,
+      vehicleLabel: next.vehicleLabel,
+      plate: c.plate,
+      service: input.service,
+      dateBR: formatDateBR(input.date),
+      time: input.time,
+      totalFormatted: formatCurrencyBRL(finalPrice),
+      depositFormatted: hasPaidDeposit
+        ? formatCurrencyBRL(input.depositAmount ?? 0)
+        : undefined,
+      remainingFormatted: hasPaidDeposit
+        ? formatCurrencyBRL(input.remainingAmount ?? 0)
+        : undefined,
+      depositPaymentMethod: input.depositPaymentMethod,
+      coveredByPlan: input.coveredByPlan,
+    });
+
+    const mgmtPhone = data.proximityConfig.managementPhone?.replace(/\D/g, '') || c.phone;
+    const mgmtNotif: NotificationLog = {
+      id: makeId('not'),
+      customerId: c.id,
+      customerName: c.name,
+      phone: mgmtPhone,
+      type: 'agendamento',
+      title: 'Aguardando confirmação da gestão',
+      message: managementMsg,
+      channel: 'App + WhatsApp',
+      status: 'Pronto para enviar',
+      readByCustomer: true,
+      createdAt: nowISO,
+    };
+
     setData((prev) => ({
       ...prev,
       customers: input.useBirthdayFreeWash
@@ -827,14 +945,178 @@ export default function App() {
           )
         : prev.customers,
       appointments: [next, ...prev.appointments],
+      financialEntries: depositEntry
+        ? [depositEntry, ...prev.financialEntries]
+        : prev.financialEntries,
+      notifications: [mgmtNotif, ...prev.notifications].slice(0, 100),
     }));
+
     showToast(
-      input.useBirthdayFreeWash
-        ? 'Lavagem grátis de aniversário agendada!'
-        : 'Lavagem agendada pelo Clube!',
-      input.useBirthdayFreeWash
-        ? `${c.name} resgatou o presente de aniversário para ${input.time}.`
-        : `${c.name} reservou ${input.service} para ${input.time} com ${rank.priorityLabel.toLowerCase()}.`
+      hasPaidDeposit
+        ? 'Sinal 50% registrado! Notifique a gestão'
+        : input.useBirthdayFreeWash
+          ? 'Lavagem grátis de aniversário agendada!'
+          : 'Agendamento enviado para confirmação!',
+      hasPaidDeposit
+        ? `${c.name} pagou ${formatCurrencyBRL(input.depositAmount ?? 0)}. Envie no WhatsApp da gestão para confirmar.`
+        : `${c.name} reservou ${input.service} para ${input.time}. Aguardando confirmação da gestão.`,
+      {
+        whatsappUrl: buildWhatsAppUrl(mgmtPhone, managementMsg),
+      }
+    );
+  };
+
+  const handleBookMoto = (payload: MotoBookingPayload) => {
+    const c = data.customers.find((item) => item.id === payload.customerId);
+    if (!c) return;
+    const nowISO = new Date().toISOString();
+    const apptId = makeId('ag');
+    const isClientBooking = Boolean(payload.fromCustomerPortal);
+    const hasPaidDeposit = Boolean(payload.depositPaid && (payload.depositAmount ?? 0) > 0);
+
+    const next: Appointment = {
+      id: apptId,
+      customerId: c.id,
+      customerName: c.name,
+      vehicleLabel: payload.vehicleLabel,
+      plate: payload.plate,
+      service: payload.service,
+      price: payload.price,
+      date: payload.date,
+      time: payload.time,
+      status: isClientBooking ? 'Pendente' : 'Confirmado',
+      coveredByPlan: false,
+      stampAwarded: false,
+      bookingSource: isClientBooking ? 'clube' : 'balcao',
+      priorityPlanId: c.planId,
+      depositRequired: payload.depositRequired,
+      depositPercent: payload.depositPercent,
+      depositAmount: payload.depositAmount,
+      remainingAmount: payload.remainingAmount,
+      depositPaid: payload.depositPaid,
+      depositPaymentMethod: payload.depositPaymentMethod,
+      depositPaidAt: hasPaidDeposit ? nowISO : undefined,
+      managementConfirmed: !isClientBooking,
+      managementWhatsappNotifiedAt: isClientBooking ? nowISO : undefined,
+      notes: payload.notes,
+      createdAt: nowISO,
+    };
+
+    const finEntry: FinancialEntry = {
+      id: makeId('fin'),
+      type: 'receita',
+      description: hasPaidDeposit
+        ? `Sinal 50% — ${payload.service} (${c.name})`
+        : `${payload.service} (${c.name})`,
+      category: 'Avulso & Extras',
+      amount: Number((hasPaidDeposit ? payload.depositAmount ?? 0 : payload.price).toFixed(2)),
+      date: payload.date,
+      paymentMethod: payload.depositPaymentMethod ?? 'PIX',
+      status: 'Pago',
+      referenceId: apptId,
+      notes: hasPaidDeposit
+        ? `Sinal antecipado moto (${formatDateBR(payload.date)} às ${payload.time}). Restante: ${formatCurrencyBRL(payload.remainingAmount ?? 0)}.`
+        : `Atendimento registrado na aba Motos (${payload.plate}).`,
+      createdAt: nowISO,
+    };
+
+    const managementMsg = buildManagementBookingWhatsAppMessage({
+      shopName: data.proximityConfig.shopName,
+      customerName: c.name,
+      customerPhone: c.phone,
+      vehicleLabel: payload.vehicleLabel,
+      plate: payload.plate,
+      service: payload.service,
+      dateBR: formatDateBR(payload.date),
+      time: payload.time,
+      totalFormatted: formatCurrencyBRL(payload.price),
+      depositFormatted: hasPaidDeposit
+        ? formatCurrencyBRL(payload.depositAmount ?? 0)
+        : undefined,
+      remainingFormatted: hasPaidDeposit
+        ? formatCurrencyBRL(payload.remainingAmount ?? 0)
+        : undefined,
+      depositPaymentMethod: payload.depositPaymentMethod,
+    });
+
+    const mgmtPhone = data.proximityConfig.managementPhone?.replace(/\D/g, '') || c.phone;
+
+    setData((prev) => ({
+      ...prev,
+      appointments: [next, ...prev.appointments],
+      financialEntries: [finEntry, ...prev.financialEntries],
+    }));
+
+    showToast(
+      isClientBooking
+        ? 'Agendamento de moto concluído! Avisar gestão'
+        : 'Lavagem de moto registrada',
+      isClientBooking
+        ? `${payload.service} com sinal de 50% pago (${formatCurrencyBRL(payload.depositAmount ?? 0)}).`
+        : `${payload.service} salva para ${c.name} em ${formatDateBR(payload.date)} às ${payload.time}.`,
+      isClientBooking
+        ? { whatsappUrl: buildWhatsAppUrl(mgmtPhone, managementMsg) }
+        : undefined
+    );
+  };
+
+  const handleConfirmAppointment = (appointmentId: string) => {
+    const appt = data.appointments.find((a) => a.id === appointmentId);
+    if (!appt) return;
+    const customer = data.customers.find((c) => c.id === appt.customerId);
+    if (!customer) return;
+    const nowISO = new Date().toISOString();
+
+    const msg = buildCustomerConfirmedWhatsAppMessage({
+      shopName: data.proximityConfig.shopName,
+      customerFirstName: customer.name.split(' ')[0],
+      vehicleLabel: appt.vehicleLabel,
+      plate: appt.plate,
+      service: appt.service,
+      dateBR: formatDateBR(appt.date),
+      time: appt.time,
+      depositPaid: appt.depositPaid,
+      remainingFormatted:
+        appt.remainingAmount !== undefined ? formatCurrencyBRL(appt.remainingAmount) : undefined,
+      coveredByPlan: appt.coveredByPlan,
+    });
+
+    const notif: NotificationLog = {
+      id: makeId('not'),
+      customerId: customer.id,
+      customerName: customer.name,
+      phone: customer.phone,
+      type: 'agendamento',
+      title: `Agendamento confirmado (${formatDateBR(appt.date)} às ${appt.time})`,
+      message: msg,
+      channel: 'App + WhatsApp',
+      status: 'Enviado',
+      readByCustomer: false,
+      createdAt: nowISO,
+    };
+
+    setData((prev) => ({
+      ...prev,
+      appointments: prev.appointments.map((a) =>
+        a.id === appointmentId
+          ? {
+              ...a,
+              status: 'Confirmado',
+              managementConfirmed: true,
+              customerConfirmationSentAt: nowISO,
+            }
+          : a
+      ),
+      notifications: [notif, ...prev.notifications].slice(0, 100),
+    }));
+
+    showToast(
+      `Confirmado! Enviar WhatsApp para ${customer.name.split(' ')[0]}`,
+      'O cliente já recebeu a confirmação no aplicativo. Clique para enviar no WhatsApp.',
+      {
+        whatsappUrl: buildWhatsAppUrl(customer.phone, msg),
+        viewCustomerId: customer.id,
+      }
     );
   };
 
@@ -1085,7 +1367,7 @@ export default function App() {
 
   const handleCreateCustomer = (
     input: Omit<Customer, 'id' | 'createdAt' | 'totalWashes' | 'rewardsRedeemed'>
-  ) => {
+  ): string => {
     const newId = makeId('cli');
     const created: Customer = {
       ...input,
@@ -1108,6 +1390,7 @@ export default function App() {
       },
     }));
     showToast('Cliente salvo no banco', `${created.name} adicionado com cartão fidelidade digital.`);
+    return newId;
   };
 
   const handleUpdateCustomer = (id: string, input: Partial<Customer>) => {
@@ -1127,6 +1410,7 @@ export default function App() {
   };
 
   const handleDeleteCustomer = (id: string) => {
+    const nextCustomers = data.customers.filter((c) => c.id !== id);
     setData((prev) => {
       const nextPositions = { ...prev.radarPositions };
       delete nextPositions[id];
@@ -1137,6 +1421,12 @@ export default function App() {
         radarPositions: nextPositions,
       };
     });
+    if (portalCustomerId === id) {
+      setPortalCustomerId(nextCustomers[0]?.id ?? '');
+    }
+    if (activeQrCardCustomerId === id) {
+      setActiveQrCardCustomerId(null);
+    }
     showToast('Cliente removido', 'O cadastro foi excluído do banco de dados.');
   };
 
@@ -1184,14 +1474,41 @@ export default function App() {
       plans: prev.plans.map((p) => (p.id === id ? { ...p, ...next } : p)),
     }));
     showToast(
-      'Plano e patente atualizados',
+      'Plano atualizado',
       'A ordem de prioridade foi recalculada conforme o valor mensal.'
     );
   };
 
-  const handleAssignCustomerPlan = (customerId: string, planId: PlanTierId | null) => {
+  const handleAssignCustomerPlan = (
+    customerId: string,
+    planId: PlanTierId | null,
+    paymentMethod?: PaymentMethod
+  ) => {
     const customer = data.customers.find((c) => c.id === customerId);
     const rank = getPlanRankInfo(planId, data.plans);
+    const selectedPlan = planId ? data.plans.find((p) => p.id === planId) ?? null : null;
+    const nowISO = new Date().toISOString();
+    const todayISO = formatTodayISO();
+    const customerCategory = customer ? resolveCustomerVehicleCategory(customer) : 'hatch';
+    const planCharge = selectedPlan
+      ? getPlanPriceForCategory(selectedPlan, customerCategory)
+      : 0;
+    const entry: FinancialEntry | null =
+      customer && selectedPlan && paymentMethod
+        ? {
+            id: makeId('fin'),
+            type: 'receita',
+            description: `Assinatura ${selectedPlan.name} (${customerCategory.toUpperCase()}) — ${customer.name}`,
+            category: 'Assinatura Clube',
+            amount: Number(planCharge.toFixed(2)),
+            date: todayISO,
+            paymentMethod,
+            status: 'Pago',
+            notes: `Plano mensal (${selectedPlan.durationDays ?? 30} dias) para categoria ${customerCategory} pago via ${paymentMethod}.`,
+            createdAt: nowISO,
+          }
+        : null;
+
     setData((prev) => ({
       ...prev,
       customers: prev.customers.map((c) => (c.id === customerId ? { ...c, planId } : c)),
@@ -1200,11 +1517,16 @@ export default function App() {
           ? { ...a, priorityPlanId: planId }
           : a
       ),
+      financialEntries: entry
+        ? [entry, ...prev.financialEntries]
+        : prev.financialEntries,
     }));
     if (customer) {
       showToast(
-        'Patente atualizada',
-        `${customer.name} agora está em ${rank.rankLabel} (${rank.priorityLabel}).`
+        'Plano atualizado',
+        paymentMethod
+          ? `${customer.name} agora está em ${rank.rankLabel} (pagamento via ${paymentMethod}).`
+          : `${customer.name} agora está em ${rank.rankLabel} (${rank.priorityLabel}).`
       );
     }
   };
@@ -1519,23 +1841,23 @@ export default function App() {
       <div className={`flex-1 flex flex-col min-w-0 ${appMode === 'adm' ? 'lg:pl-64' : ''}`}>
         {/* Compact Top Header Bar with clean ADM / Cliente switcher */}
         <header
-          className="sticky top-0 z-20 h-14 backdrop-blur-sm border-b px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 transition-colors duration-200"
+          className="sticky top-0 z-20 min-h-[60px] pt-[env(safe-area-inset-top)] backdrop-blur-sm border-b px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2 sm:gap-4 transition-colors duration-200"
           style={{
             backgroundColor: themePalette.headerBg,
             borderColor: themePalette.headerBorder,
           }}
         >
-          <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <span
-              className={`inline-flex items-center gap-2 font-display text-base font-semibold text-slate-900 whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center gap-1.5 sm:gap-2 font-display text-sm sm:text-base font-semibold text-slate-900 whitespace-nowrap shrink-0 ${
                 appMode === 'adm' ? 'lg:hidden' : ''
               }`}
             >
               <AnimatedOwlLogo size={30} tone="dark" showSparkles={false} />
-              <span>Coruja Lava Jato</span>
+              <span className="truncate max-w-[125px] sm:max-w-none">Coruja Lava Jato</span>
             </span>
             <span
-              className={`text-slate-300 ${appMode === 'adm' ? 'lg:hidden' : ''}`}
+              className={`text-slate-300 hidden sm:inline ${appMode === 'adm' ? 'lg:hidden' : ''}`}
               aria-hidden="true"
             >
               /
@@ -1545,8 +1867,10 @@ export default function App() {
             </span>
           </div>
 
-          {/* Center-Right: Clean ADM / Cliente Mode Tabs */}
-          <div className="flex items-center gap-3 shrink-0">
+          {/* Center-Right: Clean ADM / Cliente Mode Tabs & PWA Install */}
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+            <PWAInstallButton variant="header" />
+
             <div
               className="flex items-center gap-1 p-1 bg-slate-200/80 rounded-lg"
               role="tablist"
@@ -1557,7 +1881,7 @@ export default function App() {
                 role="tab"
                 aria-selected={appMode === 'adm'}
                 onClick={() => setAppMode('adm')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`inline-flex items-center justify-center gap-1 min-h-[38px] sm:min-h-[34px] px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   appMode === 'adm'
                     ? 'bg-slate-900 text-white shadow-xs'
                     : 'text-slate-700 hover:text-slate-900'
@@ -1571,7 +1895,7 @@ export default function App() {
                 role="tab"
                 aria-selected={appMode === 'cliente'}
                 onClick={() => setAppMode('cliente')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`inline-flex items-center justify-center gap-1 min-h-[38px] sm:min-h-[34px] px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   appMode === 'cliente'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-700 hover:text-slate-900'
@@ -1590,9 +1914,9 @@ export default function App() {
                   setActiveSection('agendamentos');
                   setCreateApptModalOpen(true);
                 }}
-                className={`hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${themePalette.primaryBtn}`}
+                className={`hidden sm:inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${themePalette.primaryBtn}`}
               >
-                <CalendarPlus className="w-3.5 h-3.5" />
+                <CalendarPlus className="w-4 h-4" />
                 <span>Agendar</span>
               </button>
             )}
@@ -1600,7 +1924,7 @@ export default function App() {
         </header>
 
         {/* Active View */}
-        <main className={`flex-1 px-4 sm:px-6 lg:px-8 py-5 max-w-7xl w-full mx-auto space-y-6 ${appMode === 'adm' ? 'pb-24 lg:pb-10' : 'pb-12'}`}>
+        <main className={`flex-1 px-4 sm:px-6 lg:px-8 py-5 max-w-7xl w-full mx-auto space-y-6 ${appMode === 'adm' ? 'pb-[calc(5.5rem+env(safe-area-inset-bottom))] lg:pb-10' : 'pb-[calc(3rem+env(safe-area-inset-bottom))]'}`}>
           {appMode === 'cliente' ? (
             <CustomerPortalView
               customers={data.customers}
@@ -1615,7 +1939,9 @@ export default function App() {
               proximityConfig={data.proximityConfig}
               radarPositions={data.radarPositions}
               loyaltySettings={data.loyaltySettings}
+              financialSettings={data.financialSettings}
               onBookClubAppointment={handleBookClubAppointment}
+              onBookMoto={handleBookMoto}
               onCreateWalkInOrder={handleCreateWalkInOrder}
               onOpenReceipt={handleOpenOrCreateReceipt}
               onOpenQrCard={(customerId) => setActiveQrCardCustomerId(customerId)}
@@ -1630,14 +1956,14 @@ export default function App() {
               {/* Plan Screen Color Switcher Bar inside ADM */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-slate-900/10">
                 <p className="text-xs font-medium text-slate-600">
-                  Cor da tela por plano / patente:{' '}
+                  Cor da tela por plano:{' '}
                   <strong className="text-slate-900">{themePalette.label}</strong>
                 </p>
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                <div className="flex items-center gap-2 overflow-x-auto pb-1">
                   <button
                     type="button"
                     onClick={() => handleSelectScreenTheme('gestao')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
+                    className={`min-h-[44px] sm:min-h-[34px] px-4 sm:px-3 py-2 sm:py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
                       data.activeScreenTheme === 'gestao'
                         ? 'bg-slate-900 text-white border-slate-900'
                         : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
@@ -1658,7 +1984,7 @@ export default function App() {
                         key={plan.id}
                         type="button"
                         onClick={() => handleSelectScreenTheme(plan.id)}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
+                        className={`min-h-[44px] sm:min-h-[34px] px-4 sm:px-3 py-2 sm:py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
                           active
                             ? activeStyle
                             : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
@@ -1711,6 +2037,7 @@ export default function App() {
                   onCreateAppointment={handleCreateAppointment}
                   onUpdateAppointment={handleUpdateAppointment}
                   onUpdateStatus={handleUpdateAppointmentStatus}
+                  onConfirmAppointment={handleConfirmAppointment}
                   onNotifyCarReady={handleNotifyCarReady}
                   onOpenReceipt={handleOpenOrCreateReceipt}
                   onDeleteAppointment={handleDeleteAppointment}
@@ -1725,6 +2052,7 @@ export default function App() {
                   appointments={data.appointments}
                   extraServices={data.extraServices}
                   proximityConfig={data.proximityConfig}
+                  financialSettings={data.financialSettings}
                   themePalette={themePalette}
                   onCreateWalkInOrder={handleCreateWalkInOrder}
                   onCreateExtraService={handleCreateExtraService}
@@ -1754,12 +2082,26 @@ export default function App() {
                   appointments={data.appointments}
                   extraServices={data.extraServices}
                   proximityConfig={data.proximityConfig}
+                  financialSettings={data.financialSettings}
                   themePalette={themePalette}
                   onCreateWalkInOrder={handleCreateWalkInOrder}
                   onOpenReceipt={handleOpenOrCreateReceipt}
                   onOpenScanner={() => setScannerModalOpen(true)}
                   onOpenQrCard={(customerId) => setActiveQrCardCustomerId(customerId)}
                   onOpenCategories={() => setActiveSection('categorias')}
+                />
+              )}
+
+              {activeSection === 'motos' && (
+                <MotosView
+                  mode="adm"
+                  customers={data.customers}
+                  appointments={data.appointments}
+                  proximityConfig={data.proximityConfig}
+                  financialSettings={data.financialSettings}
+                  themePalette={themePalette}
+                  onBookMoto={handleBookMoto}
+                  onOpenReceipt={handleOpenOrCreateReceipt}
                 />
               )}
 
@@ -1804,6 +2146,7 @@ export default function App() {
                   plans={data.plans}
                   customers={data.customers}
                   proximityConfig={data.proximityConfig}
+                  financialSettings={data.financialSettings}
                   activeScreenTheme={data.activeScreenTheme}
                   themePalette={themePalette}
                   onSelectScreenTheme={handleSelectScreenTheme}
@@ -1820,11 +2163,18 @@ export default function App() {
                   customers={data.customers}
                   plans={data.plans}
                   receipts={data.receipts}
+                  managementPhone={data.proximityConfig.managementPhone ?? ''}
                   themePalette={themePalette}
                   onCreateEntry={handleCreateFinancialEntry}
                   onUpdateEntry={handleUpdateFinancialEntry}
                   onDeleteEntry={handleDeleteFinancialEntry}
                   onUpdateSettings={handleUpdateFinancialSettings}
+                  onUpdateManagementPhone={(phone) =>
+                    handleUpdateProximityConfig({
+                      ...data.proximityConfig,
+                      managementPhone: phone,
+                    })
+                  }
                   onImportReceipt={handleImportReceiptToFinance}
                 />
               )}
@@ -1852,13 +2202,13 @@ export default function App() {
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation Bar (ADM only) */}
+      {/* Mobile Bottom Navigation Bar (ADM only): 4 fixed large buttons */}
       {appMode === 'adm' && (
         <nav
-          className="lg:hidden fixed bottom-0 inset-x-0 z-30 h-14 bg-white/95 backdrop-blur-md border-t border-slate-200 flex overflow-x-auto items-center"
-          aria-label="Navegação inferior"
+          className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-4 gap-1 px-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-1.5 shadow-[0_-4px_20px_rgba(15,23,42,0.08)]"
+          aria-label="Navegação inferior do dono"
         >
-          {NAV_ITEMS.map((item) => {
+          {MOBILE_BOTTOM_NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeSection === item.id;
             return (
@@ -1866,22 +2216,27 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveSection(item.id)}
-                className={`h-full flex-1 min-w-[54px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors cursor-pointer shrink-0 ${
-                  active ? themePalette.accentText : 'text-slate-500'
+                className={`min-h-[64px] px-1 py-2 rounded-xl flex flex-col items-center justify-center gap-1 text-[11px] font-bold leading-tight text-center transition-colors cursor-pointer ${
+                  active
+                    ? `${themePalette.accentText} bg-sky-50 ring-1 ring-sky-200/80`
+                    : 'text-slate-700 hover:bg-slate-50 active:bg-slate-100'
                 }`}
               >
-                <Icon className="w-4 h-4" />
-                <span className="truncate max-w-[54px]">{item.shortLabel}</span>
+                <Icon className="w-6 h-6 shrink-0" />
+                <span className="leading-none">{item.label}</span>
               </button>
             );
           })}
         </nav>
       )}
 
+      {/* Offline Connectivity Indicator */}
+      <OfflineIndicator />
+
       {/* Live Toast Feedback */}
       {toast && (
         <div
-          className="fixed bottom-16 lg:bottom-6 right-4 z-50 w-[calc(100vw-2rem)] max-w-sm bg-slate-950 text-white rounded-xl border border-slate-800 shadow-xl p-4"
+          className="fixed bottom-[calc(5.25rem+env(safe-area-inset-bottom))] lg:bottom-6 right-4 z-50 w-[calc(100vw-2rem)] max-w-sm bg-slate-950 text-white rounded-xl border border-slate-800 shadow-xl p-4"
           role="status"
           aria-live="polite"
         >

@@ -9,12 +9,16 @@ import {
   Clock,
   Copy,
   Download,
+  Eye,
+  EyeOff,
+  Lock,
   Pencil,
   Plus,
   Receipt,
   Save,
   Search,
   Settings2,
+  ShieldCheck,
   Trash2,
   Wallet,
   X,
@@ -33,7 +37,14 @@ import type {
   SubscriptionPlan,
 } from '../types/lavajato';
 import { formatCurrencyBRL, formatDateBR, formatTodayISO } from '../utils/geo';
-import type { ScreenThemePalette } from '../utils/plans';
+import {
+  generateCashSalt,
+  hashCashPassword,
+  verifyCashPassword,
+} from '../utils/cashLock';
+import { PaymentMethodSelector } from './ui/PaymentMethodSelector';
+import { getPlanPriceForCategory, type ScreenThemePalette } from '../utils/plans';
+import { resolveCustomerVehicleCategory } from '../utils/vehicles';
 
 interface FinanceViewProps {
   entries: FinancialEntry[];
@@ -41,11 +52,13 @@ interface FinanceViewProps {
   customers: Customer[];
   plans: SubscriptionPlan[];
   receipts: ServiceReceipt[];
+  managementPhone: string;
   themePalette: ScreenThemePalette;
   onCreateEntry: (input: Omit<FinancialEntry, 'id' | 'createdAt'>) => void;
   onUpdateEntry: (id: string, input: Partial<FinancialEntry>) => void;
   onDeleteEntry: (id: string) => void;
   onUpdateSettings: (next: FinancialSettings) => void;
+  onUpdateManagementPhone: (phone: string) => void;
   onImportReceipt: (receipt: ServiceReceipt) => void;
 }
 
@@ -132,11 +145,13 @@ export function FinanceView({
   customers,
   plans,
   receipts,
+  managementPhone,
   themePalette,
   onCreateEntry,
   onUpdateEntry,
   onDeleteEntry,
   onUpdateSettings,
+  onUpdateManagementPhone,
   onImportReceipt,
 }: FinanceViewProps) {
   const today = formatTodayISO();
@@ -169,11 +184,125 @@ export function FinanceView({
 
   // Settings form state
   const [draft, setDraft] = useState<FinancialSettings>(settings);
+  const [draftManagementPhone, setDraftManagementPhone] = useState(managementPhone);
   const [copiedPix, setCopiedPix] = useState(false);
+
+  // Cash register password lock state (always starts locked when opening Caixa)
+  const hasCashPassword = Boolean(settings.cashPasswordHash && settings.cashPasswordSalt);
+  const [isCashUnlocked, setIsCashUnlocked] = useState(false);
+  const [unlockInput, setUnlockInput] = useState('');
+  const [unlockError, setUnlockError] = useState<string | null>(null);
+  const [setupPass, setSetupPass] = useState('');
+  const [setupConfirm, setSetupConfirm] = useState('');
+  const [setupError, setSetupError] = useState<string | null>(null);
+  const [showPass, setShowPass] = useState(false);
+  const [lockBusy, setLockBusy] = useState(false);
+
+  // Change password form inside Configurações
+  const [currentPassChange, setCurrentPassChange] = useState('');
+  const [newPassChange, setNewPassChange] = useState('');
+  const [confirmPassChange, setConfirmPassChange] = useState('');
+  const [changePassMessage, setChangePassMessage] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
 
   useEffect(() => {
     setDraft(settings);
   }, [settings]);
+
+  useEffect(() => {
+    setDraftManagementPhone(managementPhone);
+  }, [managementPhone]);
+
+  const handleSetupPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSetupError(null);
+    if (setupPass.trim().length < 4) {
+      setSetupError('A senha precisa ter pelo menos 4 caracteres ou dígitos.');
+      return;
+    }
+    if (setupPass !== setupConfirm) {
+      setSetupError('As senhas não conferem. Digite novamente.');
+      return;
+    }
+    setLockBusy(true);
+    try {
+      const salt = generateCashSalt();
+      const hash = await hashCashPassword(setupPass, salt);
+      onUpdateSettings({
+        ...settings,
+        cashPasswordSalt: salt,
+        cashPasswordHash: hash,
+      });
+      setSetupPass('');
+      setSetupConfirm('');
+      setIsCashUnlocked(true);
+    } finally {
+      setLockBusy(false);
+    }
+  };
+
+  const handleUnlockCash = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setUnlockError(null);
+    setLockBusy(true);
+    try {
+      const ok = await verifyCashPassword(
+        unlockInput,
+        settings.cashPasswordSalt,
+        settings.cashPasswordHash
+      );
+      if (!ok) {
+        setUnlockError('Senha incorreta. Tente novamente.');
+        return;
+      }
+      setUnlockInput('');
+      setIsCashUnlocked(true);
+    } finally {
+      setLockBusy(false);
+    }
+  };
+
+  const handleChangeCashPassword = async () => {
+    setChangePassMessage(null);
+    if (hasCashPassword) {
+      const valid = await verifyCashPassword(
+        currentPassChange,
+        settings.cashPasswordSalt,
+        settings.cashPasswordHash
+      );
+      if (!valid) {
+        setChangePassMessage({ type: 'err', text: 'Senha atual incorreta.' });
+        return;
+      }
+    }
+    if (newPassChange.trim().length < 4) {
+      setChangePassMessage({
+        type: 'err',
+        text: 'A nova senha precisa ter pelo menos 4 caracteres ou dígitos.',
+      });
+      return;
+    }
+    if (newPassChange !== confirmPassChange) {
+      setChangePassMessage({
+        type: 'err',
+        text: 'A confirmação da nova senha não confere.',
+      });
+      return;
+    }
+    const salt = generateCashSalt();
+    const hash = await hashCashPassword(newPassChange, salt);
+    onUpdateSettings({
+      ...draft,
+      cashPasswordSalt: salt,
+      cashPasswordHash: hash,
+    });
+    setCurrentPassChange('');
+    setNewPassChange('');
+    setConfirmPassChange('');
+    setChangePassMessage({ type: 'ok', text: 'Senha do Caixa atualizada com sucesso!' });
+  };
 
   const monthPrefix = `${year}-${pad2(monthIndex + 1)}`;
 
@@ -189,7 +318,8 @@ export function FinanceView({
     return customers.reduce((sum, c) => {
       if (!c.planId) return sum;
       const plan = plans.find((p) => p.id === c.planId);
-      return sum + (plan?.priceMonthly ?? 0);
+      if (!plan) return sum;
+      return sum + getPlanPriceForCategory(plan, resolveCustomerVehicleCategory(c));
     }, 0);
   }, [customers, plans]);
 
@@ -375,6 +505,10 @@ export function FinanceView({
       cashOpeningBalance: Number(draft.cashOpeningBalance) || 0,
       closingDayOfMonth: Math.min(28, Math.max(1, Math.round(Number(draft.closingDayOfMonth) || 1))),
     });
+    const cleanPhone = draftManagementPhone.replace(/\D/g, '');
+    if (cleanPhone !== managementPhone.replace(/\D/g, '')) {
+      onUpdateManagementPhone(cleanPhone);
+    }
   };
 
   const handleCopyPixKey = async () => {
@@ -389,16 +523,21 @@ export function FinanceView({
   };
 
   const handleExportCsv = () => {
+    const safeCell = (raw: string) => {
+      const trimmed = raw.replace(/\r?\n/g, ' ');
+      const neutralized = /^[=+\-@\t\r]/.test(trimmed) ? `'${trimmed}` : trimmed;
+      return `"${neutralized.replace(/"/g, '""')}"`;
+    };
     const header = ['Data', 'Tipo', 'Descrição', 'Categoria', 'Forma', 'Status', 'Valor (R$)', 'Observações'];
     const rows = monthEntries.map((e) => [
       formatDateBR(e.date),
       e.type === 'receita' ? 'Receita' : 'Despesa',
-      `"${e.description.replace(/"/g, '""')}"`,
-      e.category,
-      e.paymentMethod,
+      safeCell(e.description),
+      safeCell(e.category),
+      safeCell(e.paymentMethod),
       e.status,
       e.type === 'receita' ? e.amount.toFixed(2) : (-e.amount).toFixed(2),
-      `"${(e.notes ?? '').replace(/"/g, '""')}"`,
+      safeCell(e.notes ?? ''),
     ]);
     const csv = [header.join(';'), ...rows.map((r) => r.join(';'))].join('\n');
     const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
@@ -407,7 +546,7 @@ export function FinanceView({
     link.href = url;
     link.download = `financeiro-coruja-${monthPrefix}.csv`;
     link.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const maxCategoryValue = Math.max(1, ...incomeByCategory.map(([, v]) => v));
@@ -419,6 +558,150 @@ export function FinanceView({
   const simDebitFee = (100 * (Number(draft.cardDebitFeePercent) || 0)) / 100;
   const simPixFee = (100 * (Number(draft.pixFeePercent) || 0)) / 100;
 
+  // Password gate: protect Caixa with owner access password
+  if (!hasCashPassword) {
+    return (
+      <div className="max-w-md mx-auto py-8 px-1">
+        <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 shadow-sm space-y-5">
+          <div className="flex flex-col items-center text-center space-y-2">
+            <div className="w-14 h-14 rounded-2xl bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center">
+              <ShieldCheck className="w-7 h-7" />
+            </div>
+            <h1 className="font-display text-2xl font-semibold text-slate-900">
+              Criar senha do Caixa
+            </h1>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              Defina uma senha de acesso para proteger o financeiro e impedir que outra pessoa abra o Caixa no celular.
+            </p>
+          </div>
+
+          <form onSubmit={handleSetupPassword} className="space-y-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-800 mb-1.5">
+                Nova senha (mín. 4 dígitos/caracteres)
+              </label>
+              <div className="relative">
+                <input
+                  required
+                  type={showPass ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  value={setupPass}
+                  onChange={(e) => setSetupPass(e.target.value)}
+                  placeholder="Ex.: 1234 ou sua senha"
+                  className="w-full min-h-[52px] pl-4 pr-12 py-3 text-base border border-slate-300 rounded-xl focus:outline-none focus:border-sky-600"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPass((v) => !v)}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-2 text-slate-500 hover:text-slate-800 cursor-pointer"
+                  aria-label={showPass ? 'Ocultar senha' : 'Mostrar senha'}
+                >
+                  {showPass ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-800 mb-1.5">
+                Confirmar senha
+              </label>
+              <input
+                required
+                type={showPass ? 'text' : 'password'}
+                autoComplete="new-password"
+                value={setupConfirm}
+                onChange={(e) => setSetupConfirm(e.target.value)}
+                placeholder="Repita a senha"
+                className="w-full min-h-[52px] px-4 py-3 text-base border border-slate-300 rounded-xl focus:outline-none focus:border-sky-600"
+              />
+            </div>
+
+            {setupError && (
+              <p className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3.5 py-2.5" role="alert">
+                {setupError}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={lockBusy}
+              className={`w-full min-h-[54px] inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl text-base font-bold transition cursor-pointer disabled:opacity-60 ${themePalette.primaryBtn}`}
+            >
+              <Lock className="w-5 h-5" />
+              {lockBusy ? 'Salvando...' : 'Ativar senha e abrir Caixa'}
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  if (!isCashUnlocked) {
+    return (
+      <div className="max-w-md mx-auto py-8 px-1">
+        <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 shadow-sm space-y-5">
+          <div className="flex flex-col items-center text-center space-y-2">
+            <div className="w-14 h-14 rounded-2xl bg-slate-900 text-white flex items-center justify-center shadow-sm">
+              <Lock className="w-7 h-7" />
+            </div>
+            <h1 className="font-display text-2xl font-semibold text-slate-900">
+              Caixa Protegido
+            </h1>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              Digite sua senha de acesso para consultar ou lançar valores no Caixa.
+            </p>
+          </div>
+
+          <form onSubmit={handleUnlockCash} className="space-y-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-800 mb-1.5">
+                Senha do Caixa
+              </label>
+              <div className="relative">
+                <input
+                  required
+                  autoFocus
+                  type={showPass ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  value={unlockInput}
+                  onChange={(e) => {
+                    setUnlockInput(e.target.value);
+                    if (unlockError) setUnlockError(null);
+                  }}
+                  placeholder="Digite sua senha"
+                  className="w-full min-h-[52px] pl-4 pr-12 py-3 text-base border border-slate-300 rounded-xl focus:outline-none focus:border-sky-600"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPass((v) => !v)}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-2 text-slate-500 hover:text-slate-800 cursor-pointer"
+                  aria-label={showPass ? 'Ocultar senha' : 'Mostrar senha'}
+                >
+                  {showPass ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+                </button>
+              </div>
+            </div>
+
+            {unlockError && (
+              <p className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3.5 py-2.5" role="alert">
+                {unlockError}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={lockBusy}
+              className={`w-full min-h-[54px] inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl text-base font-bold transition cursor-pointer disabled:opacity-60 ${themePalette.primaryBtn}`}
+            >
+              <Lock className="w-5 h-5" />
+              {lockBusy ? 'Verificando...' : 'Desbloquear Caixa'}
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -428,7 +711,7 @@ export function FinanceView({
             Financeiro & Controle de Caixa
           </h1>
           <p className="text-sm text-slate-500 mt-1">
-            Acesso exclusivo ADM. Acompanhe receitas, despesas, metas mensais, taxas e configuração de recebimentos.
+            Acesso protegido por senha. Acompanhe receitas, despesas, metas mensais e recebimentos.
           </p>
         </div>
 
@@ -473,10 +756,24 @@ export function FinanceView({
           <button
             type="button"
             onClick={() => openCreateModal('receita')}
-            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${themePalette.primaryBtn}`}
+            className={`inline-flex items-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${themePalette.primaryBtn}`}
           >
             <Plus className="w-4 h-4" />
             Novo lançamento
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setIsCashUnlocked(false);
+              setUnlockInput('');
+              setUnlockError(null);
+            }}
+            className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+            title="Bloquear Caixa novamente"
+          >
+            <Lock className="w-3.5 h-3.5" />
+            Bloquear Caixa
           </button>
         </div>
       </div>
@@ -1219,6 +1516,19 @@ export function FinanceView({
                   className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
                 />
               </label>
+
+              <label className="block pt-2 border-t border-slate-100">
+                <span className="block text-xs font-medium text-slate-700 mb-1">
+                  WhatsApp da Gestão (recebe avisos de novos agendamentos e sinal 50%)
+                </span>
+                <input
+                  type="tel"
+                  value={draftManagementPhone}
+                  onChange={(e) => setDraftManagementPhone(e.target.value)}
+                  placeholder="Ex.: 11999990000"
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg font-mono"
+                />
+              </label>
             </div>
 
             {/* Meios de pagamento aceitos */}
@@ -1287,6 +1597,86 @@ export function FinanceView({
                 </select>
               </label>
             </div>
+          </div>
+
+          {/* Segurança: Alterar senha do Caixa */}
+          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
+                <Lock className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="font-display text-base font-semibold text-slate-900">
+                  Senha de acesso do Caixa
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Troque sua senha de proteção sempre que quiser. Ao sair do Caixa ou recarregar o app, ela será solicitada novamente.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <label className="block">
+                <span className="block text-xs font-medium text-slate-700 mb-1">
+                  Senha atual
+                </span>
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  value={currentPassChange}
+                  onChange={(e) => setCurrentPassChange(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full min-h-[46px] px-3 py-2 text-base sm:text-sm border border-slate-200 rounded-xl"
+                />
+              </label>
+              <label className="block">
+                <span className="block text-xs font-medium text-slate-700 mb-1">
+                  Nova senha
+                </span>
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  value={newPassChange}
+                  onChange={(e) => setNewPassChange(e.target.value)}
+                  placeholder="Mín. 4 caracteres"
+                  className="w-full min-h-[46px] px-3 py-2 text-base sm:text-sm border border-slate-200 rounded-xl"
+                />
+              </label>
+              <label className="block">
+                <span className="block text-xs font-medium text-slate-700 mb-1">
+                  Confirmar nova senha
+                </span>
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  value={confirmPassChange}
+                  onChange={(e) => setConfirmPassChange(e.target.value)}
+                  placeholder="Repita a nova senha"
+                  className="w-full min-h-[46px] px-3 py-2 text-base sm:text-sm border border-slate-200 rounded-xl"
+                />
+              </label>
+            </div>
+
+            {changePassMessage && (
+              <p
+                className={`text-xs font-semibold rounded-xl px-3.5 py-2.5 border ${
+                  changePassMessage.type === 'ok'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-rose-50 border-rose-200 text-rose-700'
+                }`}
+              >
+                {changePassMessage.text}
+              </p>
+            )}
+
+            <button
+              type="button"
+              onClick={handleChangeCashPassword}
+              className="min-h-[46px] inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer"
+            >
+              <Lock className="w-4 h-4" />
+              Alterar senha do Caixa
+            </button>
           </div>
 
           <div className="flex items-center justify-end gap-3">
@@ -1412,7 +1802,7 @@ export function FinanceView({
                 </label>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <label className="block">
                   <span className="block text-xs font-medium text-slate-700 mb-1">Data</span>
                   <input
@@ -1422,21 +1812,6 @@ export function FinanceView({
                     onChange={(e) => setDate(e.target.value)}
                     className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg tabular-nums"
                   />
-                </label>
-
-                <label className="block">
-                  <span className="block text-xs font-medium text-slate-700 mb-1">Pagamento</span>
-                  <select
-                    value={paymentMethod}
-                    onChange={(e) => setPaymentMethod(e.target.value as FinancialPaymentMethod)}
-                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
-                  >
-                    {PAYMENT_METHODS.map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
-                  </select>
                 </label>
 
                 <label className="block">
@@ -1451,6 +1826,17 @@ export function FinanceView({
                   </select>
                 </label>
               </div>
+
+              <PaymentMethodSelector
+                value={paymentMethod}
+                onChange={setPaymentMethod}
+                options={PAYMENT_METHODS}
+                label="Forma de pagamento"
+                headerNote="PIX · Cartão · Dinheiro · Boleto · Transferência"
+                columns={3}
+                compact
+                financialSettings={settings}
+              />
 
               <label className="block">
                 <span className="block text-xs font-medium text-slate-700 mb-1">

@@ -121,6 +121,91 @@ export const SERVICE_OPTIONS: ServiceOption[] = [
   { id: 'motor', name: 'Lavagem Detalhada de Motor', durationMinutes: 60, price: 120 },
 ];
 
+export type MotoSizeId = 'baixa' | 'media' | 'alta';
+
+export interface MotoSizeMeta {
+  id: MotoSizeId;
+  label: string;
+  shortLabel: string;
+  description: string;
+  multiplier: number;
+}
+
+export interface MotoWashType {
+  id: 'simples' | 'detalhada' | 'premium';
+  name: string;
+  tagline: string;
+  durationMinutes: number;
+  basePrice: number;
+  highlights: string[];
+}
+
+export const MOTO_SIZE_OPTIONS: MotoSizeMeta[] = [
+  {
+    id: 'baixa',
+    label: 'Baixa cilindrada (até 250cc)',
+    shortLabel: 'Até 250cc',
+    description: 'CG, Biz, Factor, Fazer 250, Twister, NMax, PCX',
+    multiplier: 1,
+  },
+  {
+    id: 'media',
+    label: 'Média cilindrada (300–650cc)',
+    shortLabel: '300–650cc',
+    description: 'MT-03, CB 500, XRE 300, Ninja 400, Hornet',
+    multiplier: 1.2,
+  },
+  {
+    id: 'alta',
+    label: 'Alta / Custom / Big Trail (700cc+)',
+    shortLabel: '700cc+',
+    description: 'GS 1250, Tiger, Harley, MT-09, Superesportivas',
+    multiplier: 1.4,
+  },
+];
+
+export const MOTO_WASH_TYPES: MotoWashType[] = [
+  {
+    id: 'simples',
+    name: 'Lavagem Simples',
+    tagline: 'Limpeza ágil para manter a moto pronta para o dia a dia',
+    durationMinutes: 30,
+    basePrice: 35,
+    highlights: [
+      'Pré-lavagem e shampoo automotivo neutro nas carenagens',
+      'Limpeza de rodas, pneus e para-lamas',
+      'Secagem com microfibra macia e ar comprimido leve',
+      'Acabamento acetinado nos pneus',
+    ],
+  },
+  {
+    id: 'detalhada',
+    name: 'Lavagem Detalhada',
+    tagline: 'Cuidado técnico em motor, relação e cantos difíceis',
+    durationMinutes: 55,
+    basePrice: 65,
+    highlights: [
+      'Tudo da Lavagem Simples com pincelamento técnico',
+      'Desengraxe seguro de motor, balança e escapamento',
+      'Limpeza e lubrificação da corrente / relação',
+      'Higienização de banco, punhos, retrovisores e painel',
+    ],
+  },
+  {
+    id: 'premium',
+    name: 'Estética Premium',
+    tagline: 'Proteção de pintura, brilho profundo e revitalização completa',
+    durationMinutes: 110,
+    basePrice: 120,
+    highlights: [
+      'Tudo da Lavagem Detalhada + descontaminação de pintura',
+      'Polimento leve de carenagens e visor / bolha',
+      'Revitalização com proteção UV em plásticos escuros',
+      'Aplicação de selante cerâmico / cera premium protetora',
+    ],
+  },
+];
+
 export const DEFAULT_EXTRA_SERVICES: ExtraService[] = [
   {
     id: 'ext-bancos',
@@ -308,9 +393,14 @@ export function createSeedData(): AppData {
         id: 'essencial',
         name: 'Essencial',
         tagline: 'Para quem usa o carro no dia a dia urbano',
-        priceMonthly: 89,
+        priceMonthly: 109.9,
+        pricesByCategory: {
+          hatch: 109.9,
+          suv: 209.9,
+          picape: 289.9,
+        },
         colorKey: 'sky',
-        rankTitle: 'Essencial Azul',
+        rankTitle: 'Essencial',
         priorityDescription: 'Passa à frente de clientes avulsos na fila de lavagem e agenda.',
         durationDays: 30,
         nonCumulativeRule: 'Duração de 30 dias · Lavagens não acumulam de um dia para o outro',
@@ -334,12 +424,17 @@ export function createSeedData(): AppData {
       },
       {
         id: 'prime',
-        name: 'Prime',
+        name: 'Esmeralda',
         tagline: 'Equilíbrio ideal para manter o brilho toda semana',
-        priceMonthly: 169,
+        priceMonthly: 250,
+        pricesByCategory: {
+          hatch: 250,
+          suv: 379.9,
+          picape: 539.9,
+        },
         highlighted: true,
         colorKey: 'emerald',
-        rankTitle: 'Prime Esmeralda',
+        rankTitle: 'Esmeralda',
         priorityDescription: 'Alta prioridade nos agendamentos pelo clube e fila de box.',
         durationDays: 30,
         nonCumulativeRule: 'Duração de 30 dias · Lavagens não acumulam de um dia para o outro',
@@ -363,12 +458,17 @@ export function createSeedData(): AppData {
       },
       {
         id: 'black',
-        name: 'Black Ilimitado',
-        tagline: 'Patente máxima com atendimento imediato para carros executivos',
-        priceMonthly: 289,
+        name: 'Black',
+        tagline: 'Prioridade máxima com atendimento imediato para carros executivos',
+        priceMonthly: 600,
+        pricesByCategory: {
+          hatch: 600,
+          suv: 850,
+          picape: 1400,
+        },
         colorKey: 'gold',
-        rankTitle: 'Black VIP',
-        priorityDescription: 'Patente 1: prioridade absoluta na lavagem, boxes e horários.',
+        rankTitle: 'Black',
+        priorityDescription: 'Prioridade absoluta na lavagem, boxes e horários.',
         durationDays: 30,
         nonCumulativeRule: 'Duração de 30 dias · Lavagens não acumulam de um dia para o outro',
         washesPerMonthLabel: 'Até 1 lavagem/dia (30 dias)',
@@ -762,6 +862,7 @@ export function createSeedData(): AppData {
       shopName: 'Coruja Lava Jato',
       razaoSocial: 'Coruja Lava Jato & Estética Automotiva LTDA',
       cnpj: '00.000.000/0001-00',
+      managementPhone: '11999990000',
       address: 'Av. Paulista, 1578 — Bela Vista, São Paulo',
       latitude: -23.561414,
       longitude: -46.655881,
@@ -780,7 +881,7 @@ export function createSeedData(): AppData {
         customerPhone: '11988421034',
         vehicleLabel: 'Honda Civic Touring · Cinza Basalto',
         plate: 'FGH-4J21',
-        planName: 'Prime',
+        planName: 'Esmeralda',
         shopName: 'Coruja Lava Jato',
         razaoSocial: 'Coruja Lava Jato & Estética Automotiva LTDA',
         cnpj: '00.000.000/0001-00',
@@ -865,7 +966,7 @@ function createSeedFinancialEntries(todayISO: string): FinancialEntry[] {
     {
       id: 'fin-3',
       type: 'receita',
-      description: 'Mensalidades Clube Prime (2 assinantes)',
+      description: 'Mensalidades Clube Esmeralda (2 assinantes)',
       category: 'Assinatura Clube',
       amount: 338,
       date: dayISO(Math.max(1, todayDay - 7)),

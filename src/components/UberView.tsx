@@ -15,11 +15,13 @@ import type {
   Appointment,
   Customer,
   ExtraService,
+  FinancialSettings,
   PaymentMethod,
   ProximityConfig,
   ServiceReceiptItem,
   VehicleCategory,
 } from '../types/lavajato';
+import { PaymentMethodSelector } from './ui/PaymentMethodSelector';
 import { formatCurrencyBRL, formatPlate, formatTodayISO, makeId } from '../utils/geo';
 import {
   calcPlanServiceDiscount,
@@ -81,7 +83,7 @@ const UBER_TIERS: UberTierMeta[] = [
     cardClass: 'from-emerald-800 via-emerald-900 to-slate-950 border-emerald-600/70',
     accentClass: 'text-emerald-300',
     activeTabClass: 'bg-emerald-800 text-white border-emerald-800',
-    tierSurcharge: 10,
+    tierSurcharge: 0,
   },
   {
     id: 'black',
@@ -93,38 +95,52 @@ const UBER_TIERS: UberTierMeta[] = [
     cardClass: 'from-zinc-950 via-neutral-900 to-amber-950 border-amber-500/60',
     accentClass: 'text-amber-300',
     activeTabClass: 'bg-amber-700 text-white border-amber-700',
-    tierSurcharge: 20,
+    tierSurcharge: 0,
   },
+];
+
+const UBER_STANDARD_PRICES: Record<VehicleCategory, number> = {
+  hatch: 25,
+  seda: 25,
+  suv: 40,
+  picape: 60,
+  grande: 60,
+};
+
+const UBER_QUICK_CATEGORIES: Array<{ id: VehicleCategory; label: string; price: number }> = [
+  { id: 'hatch', label: 'Hatch', price: 25 },
+  { id: 'suv', label: 'SUV', price: 40 },
+  { id: 'picape', label: 'Picape', price: 60 },
 ];
 
 const UBER_SERVICES: UberServiceOption[] = [
   {
     id: 'uber-express',
-    name: 'Lavagem Expressa App',
-    description: 'Externa rápida com shampoo neutro, secagem microfibra e pretinho nos pneus.',
-    durationMinutes: 25,
-    basePrice: 35,
+    name: 'Lavagem Padrão Uber',
+    description: 'Tabela padrão Uber: Hatch R$ 25,00 · SUV R$ 40,00 · Picape R$ 60,00.',
+    durationMinutes: 30,
+    basePrice: 0,
   },
   {
     id: 'uber-completa',
     name: 'Completa 5 Estrelas',
-    description: 'Externa + aspiração interna, painel, vidros e odorizante suave para passageiros.',
+    description: 'Lavagem padrão + aspiração interna, painel, vidros e odorizante suave.',
     durationMinutes: 45,
-    basePrice: 55,
+    basePrice: 20,
   },
   {
     id: 'uber-higienizacao',
     name: 'Completa + Oxi-sanitização (Anti-odor)',
     description: 'Ideal após longos turnos: remove cheiros de comida, cigarro e ar-condicionado.',
     durationMinutes: 60,
-    basePrice: 89,
+    basePrice: 45,
   },
   {
     id: 'uber-vip',
     name: 'Pacote Executivo (Cera + Plásticos)',
     description: 'Brilho de vitrine, revitalização de plásticos e limpeza interna impecável.',
     durationMinutes: 75,
-    basePrice: 99,
+    basePrice: 60,
   },
 ];
 
@@ -142,6 +158,7 @@ interface UberViewProps {
   appointments: Appointment[];
   extraServices: ExtraService[];
   proximityConfig: ProximityConfig;
+  financialSettings?: FinancialSettings;
   themePalette: ScreenThemePalette;
   onCreateWalkInOrder: (payload: WalkInOrderPayload) => void;
   onOpenReceipt?: (appointmentId: string) => void;
@@ -157,6 +174,7 @@ export function UberView({
   appointments,
   extraServices,
   proximityConfig,
+  financialSettings,
   themePalette,
   onCreateWalkInOrder,
   onOpenReceipt,
@@ -166,7 +184,7 @@ export function UberView({
 }: UberViewProps) {
   const isAdm = mode === 'adm';
   const [selectedTierId, setSelectedTierId] = useState<UberTierId>('uberx');
-  const [selectedServiceId, setSelectedServiceId] = useState<string>(UBER_SERVICES[1].id);
+  const [selectedServiceId, setSelectedServiceId] = useState<string>(UBER_SERVICES[0].id);
   const [selectedExtraIds, setSelectedExtraIds] = useState<string[]>([]);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('PIX');
   const [notes, setNotes] = useState('');
@@ -206,7 +224,7 @@ export function UberView({
 
   const activeTier = UBER_TIERS.find((t) => t.id === selectedTierId) ?? UBER_TIERS[0];
   const activeService =
-    UBER_SERVICES.find((s) => s.id === selectedServiceId) ?? UBER_SERVICES[1];
+    UBER_SERVICES.find((s) => s.id === selectedServiceId) ?? UBER_SERVICES[0];
   const categoryMeta = getVehicleCategoryMeta(selectedCategory);
 
   // Automatic identification by plate or model
@@ -221,7 +239,7 @@ export function UberView({
   );
 
   const calcUberServicePrice = (svc: UberServiceOption) =>
-    calcVehiclePrice(svc.basePrice, selectedCategory) + activeTier.tierSurcharge;
+    UBER_STANDARD_PRICES[selectedCategory] + svc.basePrice + activeTier.tierSurcharge;
 
   const getExtraPrice = (basePrice: number) =>
     calcVehiclePrice(basePrice, selectedCategory);
@@ -234,7 +252,7 @@ export function UberView({
       return customers.find((c) => c.id === lockedCustomerId) ?? null;
     }
     if (customerMode === 'cadastrado') {
-      return customers.find((c) => c.id === selectedCustomerId) ?? null;
+      return customers.find((c) => c.id === selectedCustomerId) ?? customers[0] ?? null;
     }
     return vehicleDetection.matchedCustomer ?? null;
   }, [lockedCustomerId, customerMode, selectedCustomerId, customers, vehicleDetection]);
@@ -543,10 +561,13 @@ export function UberView({
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
                 <h2 className="font-display text-lg font-semibold text-slate-900">
-                  1. Pacotes {activeTier.name}
+                  1. Tabela Padrão {activeTier.name}
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Tabela exclusiva da modalidade {activeTier.name}. Porte detectado automaticamente: <strong className="text-slate-700">{categoryMeta.shortLabel}</strong>.
+                  Valor padrão Uber: <strong>Hatch {formatCurrencyBRL(25)}</strong> ·{' '}
+                  <strong>SUV {formatCurrencyBRL(40)}</strong> ·{' '}
+                  <strong>Picape {formatCurrencyBRL(60)}</strong>. Porte atual:{' '}
+                  <strong className="text-slate-700">{categoryMeta.shortLabel}</strong>.
                 </p>
               </div>
               {onOpenCategories && (
@@ -558,6 +579,32 @@ export function UberView({
                   Ver tabela por carro
                 </button>
               )}
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              {UBER_QUICK_CATEGORIES.map((cat) => {
+                const active =
+                  selectedCategory === cat.id ||
+                  (cat.id === 'hatch' && selectedCategory === 'seda') ||
+                  (cat.id === 'picape' && selectedCategory === 'grande');
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setSelectedCategory(cat.id)}
+                    className={`py-2.5 px-3 rounded-xl border text-center transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-slate-50 text-slate-800 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <p className="text-xs font-semibold">{cat.label}</p>
+                    <p className="font-mono text-sm font-semibold tabular-nums mt-0.5">
+                      {formatCurrencyBRL(cat.price)}
+                    </p>
+                  </button>
+                );
+              })}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -869,22 +916,12 @@ export function UberView({
               </div>
             )}
 
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Forma de pagamento
-              </label>
-              <select
-                value={paymentMethod}
-                onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
-                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
-              >
-                {UBER_PAYMENTS.map((pm) => (
-                  <option key={pm} value={pm}>
-                    {pm}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <PaymentMethodSelector
+              value={paymentMethod}
+              onChange={setPaymentMethod}
+              options={UBER_PAYMENTS}
+              financialSettings={financialSettings}
+            />
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">

@@ -71,10 +71,11 @@ export function buildWhatsAppUrl(phone: string, message: string): string {
 }
 
 export function formatCurrencyBRL(value: number): string {
+  const safeValue = Number.isFinite(value) ? value : 0;
   return new Intl.NumberFormat('pt-BR', {
     style: 'currency',
     currency: 'BRL',
-  }).format(value);
+  }).format(safeValue);
 }
 
 export function formatTodayISO(): string {

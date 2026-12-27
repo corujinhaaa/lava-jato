@@ -1,0 +1,181 @@
+import { useState } from 'react';
+import { Download, PlusSquare, Share, Smartphone, X } from 'lucide-react';
+import { usePWAInstall } from '../../hooks/usePWAInstall';
+
+interface PWAInstallButtonProps {
+  variant?: 'hero' | 'header' | 'banner';
+  className?: string;
+}
+
+export function PWAInstallButton({
+  variant = 'hero',
+  className = '',
+}: PWAInstallButtonProps) {
+  const { isInstallable, isInstalled, isIOS, canShowInstall, install } = usePWAInstall();
+  const [showIOSGuide, setShowIOSGuide] = useState(false);
+
+  if (isInstalled || !canShowInstall) {
+    return null;
+  }
+
+  const handleClick = async () => {
+    if (isInstallable) {
+      await install();
+      return;
+    }
+    if (isIOS) {
+      setShowIOSGuide(true);
+    }
+  };
+
+  return (
+    <>
+      {variant === 'banner' ? (
+        <section
+          className={`rounded-2xl bg-slate-900 text-white p-4 sm:p-5 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm ${className}`}
+          aria-label="Instalar aplicativo Coruja Lava Jato"
+        >
+          <div className="flex items-center gap-3.5 min-w-0">
+            <img
+              src="/pwa-192x192.png"
+              alt="Ícone Coruja Lava Jato"
+              className="w-12 h-12 rounded-xl border border-sky-400/40 shrink-0"
+            />
+            <div className="min-w-0">
+              <p className="font-display text-base font-semibold text-white leading-tight">
+                Coruja Lava Jato no seu celular
+              </p>
+              <p className="text-xs sm:text-sm text-slate-300 mt-0.5 leading-snug">
+                {isInstallable
+                  ? 'Instale em tela cheia para acesso rápido e modo offline.'
+                  : 'Adicione à tela inicial do iPhone ou iPad para abrir em tela cheia.'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleClick}
+            className="inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl bg-sky-500 text-slate-950 text-sm sm:text-base font-bold hover:bg-sky-400 active:scale-[0.99] transition whitespace-nowrap shrink-0 cursor-pointer w-full sm:w-auto"
+          >
+            <Download className="w-5 h-5 shrink-0" />
+            <span>Instalar App</span>
+          </button>
+        </section>
+      ) : variant === 'header' ? (
+        <button
+          type="button"
+          onClick={handleClick}
+          className={`inline-flex items-center justify-center gap-1.5 min-h-[40px] px-2.5 sm:px-3.5 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 active:scale-[0.98] transition whitespace-nowrap shrink-0 cursor-pointer ${className}`}
+          aria-label="Instalar App Coruja Lava Jato"
+        >
+          <Download className="w-4 h-4 shrink-0" />
+          <span className="sm:hidden">Instalar</span>
+          <span className="hidden sm:inline">Instalar App</span>
+        </button>
+      ) : (
+        <button
+          type="button"
+          onClick={handleClick}
+          className={`inline-flex items-center justify-center gap-2 min-h-[48px] px-5 py-3 rounded-xl bg-sky-500 text-slate-950 text-sm font-bold hover:bg-sky-400 active:scale-[0.99] transition shadow-sm whitespace-nowrap shrink-0 cursor-pointer ${className}`}
+        >
+          <Download className="w-5 h-5 shrink-0" />
+          <span>Instalar App</span>
+        </button>
+      )}
+
+      {showIOSGuide && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/70 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="ios-install-title"
+          onClick={() => setShowIOSGuide(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-2xl border border-slate-200 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <img
+                  src="/apple-touch-icon.png"
+                  alt="Ícone Coruja Lava Jato"
+                  className="w-12 h-12 rounded-xl border border-slate-200 shrink-0"
+                />
+                <div>
+                  <h3
+                    id="ios-install-title"
+                    className="font-display text-lg font-semibold text-slate-900 leading-tight"
+                  >
+                    Instalar no iPhone / iPad
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Abra em tela cheia como aplicativo
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowIOSGuide(false)}
+                className="p-2 -mr-2 -mt-2 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+                aria-label="Fechar instruções"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <ol className="space-y-3 text-sm text-slate-700">
+              <li className="flex items-start gap-3">
+                <span className="w-7 h-7 rounded-full bg-sky-100 text-sky-700 font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">
+                  1
+                </span>
+                <span className="leading-relaxed">
+                  Toque no ícone{' '}
+                  <strong className="inline-flex items-center gap-1 text-slate-900">
+                    <Share className="w-4 h-4 text-sky-600" />
+                    Compartilhar
+                  </strong>{' '}
+                  na barra do Safari.
+                </span>
+              </li>
+              <li className="flex items-start gap-3">
+                <span className="w-7 h-7 rounded-full bg-sky-100 text-sky-700 font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">
+                  2
+                </span>
+                <span className="leading-relaxed">
+                  Role para baixo e toque em{' '}
+                  <strong className="inline-flex items-center gap-1 text-slate-900">
+                    <PlusSquare className="w-4 h-4 text-sky-600" />
+                    Adicionar à Tela de Início
+                  </strong>
+                  .
+                </span>
+              </li>
+              <li className="flex items-start gap-3">
+                <span className="w-7 h-7 rounded-full bg-sky-100 text-sky-700 font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">
+                  3
+                </span>
+                <span className="leading-relaxed">
+                  Confirme em <strong className="text-slate-900">Adicionar</strong> para ter o{' '}
+                  <strong className="inline-flex items-center gap-1 text-slate-900">
+                    <Smartphone className="w-4 h-4 text-sky-600" />
+                    Coruja Lava Jato
+                  </strong>{' '}
+                  em tela cheia.
+                </span>
+              </li>
+            </ol>
+
+            <button
+              type="button"
+              onClick={() => setShowIOSGuide(false)}
+              className="w-full min-h-[48px] rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 transition cursor-pointer"
+            >
+              Entendi
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}

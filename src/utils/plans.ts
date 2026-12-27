@@ -1,11 +1,81 @@
 import type {
   Appointment,
   Customer,
+  PlanCategoryPrices,
   PlanColorKey,
   PlanTierId,
   ScreenThemeId,
   SubscriptionPlan,
+  VehicleCategory,
 } from '../types/lavajato';
+
+export type PlanPriceCategoryKey = 'hatch' | 'suv' | 'picape';
+
+export const PLAN_CATEGORY_OPTIONS: Array<{
+  key: PlanPriceCategoryKey;
+  label: string;
+  shortLabel: string;
+  description: string;
+}> = [
+  {
+    key: 'hatch',
+    label: 'Carros Hatch',
+    shortLabel: 'Hatch',
+    description: 'Compactos e hatchbacks',
+  },
+  {
+    key: 'suv',
+    label: 'SUV',
+    shortLabel: 'SUV',
+    description: 'SUVs compactos e médios',
+  },
+  {
+    key: 'picape',
+    label: 'Picape',
+    shortLabel: 'Picape',
+    description: 'Picapes e caminhonetes',
+  },
+];
+
+export const DEFAULT_PLAN_CATEGORY_PRICES: Record<PlanTierId, PlanCategoryPrices> = {
+  essencial: { hatch: 109.9, suv: 209.9, picape: 289.9 },
+  prime: { hatch: 250, suv: 379.9, picape: 539.9 },
+  black: { hatch: 600, suv: 850, picape: 1400 },
+};
+
+export function mapVehicleToPlanCategory(
+  vehicleCategory?: VehicleCategory | PlanPriceCategoryKey | null
+): PlanPriceCategoryKey {
+  if (vehicleCategory === 'suv') return 'suv';
+  if (vehicleCategory === 'picape' || vehicleCategory === 'grande') return 'picape';
+  return 'hatch';
+}
+
+export function getPlanPricesByCategory(plan: SubscriptionPlan): PlanCategoryPrices {
+  if (plan.pricesByCategory) {
+    return {
+      hatch: Number(plan.pricesByCategory.hatch) || plan.priceMonthly,
+      suv: Number(plan.pricesByCategory.suv) || plan.priceMonthly,
+      picape: Number(plan.pricesByCategory.picape) || plan.priceMonthly,
+    };
+  }
+  return (
+    DEFAULT_PLAN_CATEGORY_PRICES[plan.id] ?? {
+      hatch: plan.priceMonthly,
+      suv: plan.priceMonthly,
+      picape: plan.priceMonthly,
+    }
+  );
+}
+
+export function getPlanPriceForCategory(
+  plan: SubscriptionPlan,
+  vehicleCategory?: VehicleCategory | PlanPriceCategoryKey | null
+): number {
+  const prices = getPlanPricesByCategory(plan);
+  const bucket = mapVehicleToPlanCategory(vehicleCategory);
+  return prices[bucket];
+}
 
 export interface PlanRankInfo {
   /** 1 = highest importance (most expensive plan), 4 = avulso */
@@ -88,12 +158,11 @@ export function getScreenThemePalette(
   plans: SubscriptionPlan[]
 ): ScreenThemePalette {
   const plan = plans.find((p) => p.id === themeId);
-  const rank = plan ? getPlanRankOrder(plan.id, plans) : 0;
 
   if (themeId === 'black' || plan?.colorKey === 'gold') {
     return {
       id: themeId,
-      label: plan ? `${plan.name} (Patente ${rank})` : 'Black VIP',
+      label: plan ? plan.name : 'Black VIP',
       shortLabel: 'Black VIP',
       canvasBg: '#faf6ee',
       sidebarBg: '#0c0b09',
@@ -109,15 +178,15 @@ export function getScreenThemePalette(
       accentBorder: 'border-amber-300',
       swatchHex: '#b45309',
       bannerGradient: 'from-neutral-950/95 via-stone-950/60 to-amber-950/25',
-      subtitle: 'Tela exclusiva Patente 1 · Prioridade máxima na lavagem e agenda',
+      subtitle: 'Tela exclusiva Black · Prioridade máxima na lavagem e agenda',
     };
   }
 
   if (themeId === 'prime' || plan?.colorKey === 'emerald') {
     return {
       id: themeId,
-      label: plan ? `${plan.name} (Patente ${rank})` : 'Prime',
-      shortLabel: 'Prime',
+      label: plan ? plan.name : 'Esmeralda',
+      shortLabel: 'Esmeralda',
       canvasBg: '#eef8f3',
       sidebarBg: '#06261d',
       sidebarBorder: '#124234',
@@ -132,14 +201,14 @@ export function getScreenThemePalette(
       accentBorder: 'border-emerald-300',
       swatchHex: '#059669',
       bannerGradient: 'from-emerald-950/95 via-emerald-950/55 to-teal-900/25',
-      subtitle: 'Tela exclusiva Patente 2 · Alta prioridade e selos em dobro',
+      subtitle: 'Tela exclusiva Esmeralda · Alta prioridade e selos em dobro',
     };
   }
 
   if (themeId === 'essencial' || plan?.colorKey === 'sky') {
     return {
       id: themeId,
-      label: plan ? `${plan.name} (Patente ${rank})` : 'Essencial',
+      label: plan ? plan.name : 'Essencial',
       shortLabel: 'Essencial',
       canvasBg: '#eef6ff',
       sidebarBg: '#0a223b',
@@ -155,7 +224,7 @@ export function getScreenThemePalette(
       accentBorder: 'border-sky-300',
       swatchHex: '#0284c7',
       bannerGradient: 'from-slate-950/92 via-sky-950/55 to-blue-900/20',
-      subtitle: 'Tela exclusiva Patente 3 · Prioridade acima de clientes avulsos',
+      subtitle: 'Tela exclusiva Essencial · Prioridade acima de clientes avulsos',
     };
   }
 
@@ -181,7 +250,7 @@ export function getScreenThemePalette(
   };
 }
 
-/** Sorts plans from most expensive (Patente 1, highest priority) to least expensive */
+/** Sorts plans from most expensive (highest priority) to least expensive */
 export function sortPlansByPriority(plans: SubscriptionPlan[]): SubscriptionPlan[] {
   return [...plans].sort((a, b) => b.priceMonthly - a.priceMonthly);
 }
@@ -205,7 +274,7 @@ export function getPlanRankInfo(
     const styles = COLOR_STYLES.slate;
     return {
       rankOrder: plans.length + 1,
-      rankLabel: 'Sem patente',
+      rankLabel: 'Avulso',
       priorityLabel: 'Fila padrão (ordem de chegada)',
       colorKey: 'slate',
       planName: 'Avulso',
@@ -222,7 +291,7 @@ export function getPlanRankInfo(
     const styles = COLOR_STYLES.slate;
     return {
       rankOrder: plans.length + 1,
-      rankLabel: 'Sem patente',
+      rankLabel: 'Avulso',
       priorityLabel: 'Fila padrão',
       colorKey: 'slate',
       planName: 'Avulso',
@@ -242,7 +311,7 @@ export function getPlanRankInfo(
 
   return {
     rankOrder,
-    rankLabel: `Patente ${rankOrder} · ${plan.rankTitle}`,
+    rankLabel: plan.name,
     priorityLabel,
     colorKey: plan.colorKey,
     planName: plan.name,
@@ -401,7 +470,7 @@ export function getPlanServiceDiscountPercent(
   return PLAN_SERVICE_DISCOUNT_PERCENT[planId] ?? 0;
 }
 
-/** Calculates plan member discount (Black 20%, Prime 15%, Essencial 5%) */
+/** Calculates plan member discount (Black 20%, Esmeralda 15%, Essencial 5%) */
 export function calcPlanServiceDiscount(
   basePrice: number,
   planId?: PlanTierId | null
@@ -422,7 +491,7 @@ export function calcPlanServiceDiscount(
   const discountAmount = Math.round((originalPrice * percent) / 100);
   const finalPrice = Math.max(0, originalPrice - discountAmount);
   const planName =
-    planId === 'black' ? 'Black' : planId === 'prime' ? 'Prime' : 'Essencial';
+    planId === 'black' ? 'Black' : planId === 'prime' ? 'Esmeralda' : 'Essencial';
   return {
     eligible: true,
     planId,
@@ -434,4 +503,98 @@ export function calcPlanServiceDiscount(
   };
 }
 
+export const BOOKING_DEPOSIT_PERCENT = 50;
 
+export interface BookingDepositBreakdown {
+  required: boolean;
+  percent: number;
+  totalPrice: number;
+  depositAmount: number;
+  remainingAmount: number;
+}
+
+/** Calculates mandatory 50% upfront deposit for customer-made paid bookings */
+export function calcBookingDeposit(
+  totalPrice: number,
+  coveredByPlan: boolean
+): BookingDepositBreakdown {
+  const cleanTotal = Math.max(0, Number(totalPrice) || 0);
+  if (coveredByPlan || cleanTotal <= 0) {
+    return {
+      required: false,
+      percent: 0,
+      totalPrice: cleanTotal,
+      depositAmount: 0,
+      remainingAmount: 0,
+    };
+  }
+  const depositAmount = Number(((cleanTotal * BOOKING_DEPOSIT_PERCENT) / 100).toFixed(2));
+  const remainingAmount = Number((cleanTotal - depositAmount).toFixed(2));
+  return {
+    required: true,
+    percent: BOOKING_DEPOSIT_PERCENT,
+    totalPrice: cleanTotal,
+    depositAmount,
+    remainingAmount,
+  };
+}
+
+export function buildManagementBookingWhatsAppMessage(input: {
+  shopName: string;
+  customerName: string;
+  customerPhone: string;
+  vehicleLabel: string;
+  plate: string;
+  service: string;
+  dateBR: string;
+  time: string;
+  totalFormatted: string;
+  depositFormatted?: string;
+  remainingFormatted?: string;
+  depositPaymentMethod?: string;
+  coveredByPlan?: boolean;
+}): string {
+  const paymentLine = input.coveredByPlan
+    ? 'Pagamento: Coberto pelo plano do Clube.'
+    : input.depositFormatted
+      ? `Sinal 50% pago: ${input.depositFormatted} (${input.depositPaymentMethod ?? 'PIX'}) · Restante na retirada: ${input.remainingFormatted ?? ''}`
+      : `Valor total: ${input.totalFormatted}`;
+  return [
+    `Novo agendamento pelo app — ${input.shopName}`,
+    `Cliente: ${input.customerName} (${input.customerPhone})`,
+    `Veículo: ${input.vehicleLabel} · Placa: ${input.plate}`,
+    `Serviço: ${input.service}`,
+    `Data e horário: ${input.dateBR} às ${input.time}`,
+    paymentLine,
+    `Favor confirmar este agendamento no painel ADM para avisar o cliente.`,
+  ].join('\n');
+}
+
+export function buildCustomerConfirmedWhatsAppMessage(input: {
+  shopName: string;
+  customerFirstName: string;
+  vehicleLabel: string;
+  plate: string;
+  service: string;
+  dateBR: string;
+  time: string;
+  depositPaid?: boolean;
+  remainingFormatted?: string;
+  coveredByPlan?: boolean;
+}): string {
+  const balanceNote = input.coveredByPlan
+    ? 'Serviço coberto pelo seu plano do Clube.'
+    : input.depositPaid && input.remainingFormatted
+      ? `Sinal de 50% confirmado! Saldo restante na retirada: ${input.remainingFormatted}.`
+      : '';
+  return [
+    `Olá, ${input.customerFirstName}! Seu agendamento no ${input.shopName} foi CONFIRMADO pela gestão.`,
+    `Serviço: ${input.service}`,
+    `Veículo: ${input.vehicleLabel} (${input.plate})`,
+    `Data e horário: ${input.dateBR} às ${input.time}`,
+    balanceNote,
+    `Te esperamos!`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
