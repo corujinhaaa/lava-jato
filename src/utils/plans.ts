@@ -504,6 +504,49 @@ export function calcPlanServiceDiscount(
 }
 
 export const BOOKING_DEPOSIT_PERCENT = 50;
+export const BOOKING_ARRIVAL_TOLERANCE_MINUTES = 15;
+
+export function addMinutesToTimeSlot(timeHHMM: string, minutesToAdd: number): string {
+  const match = /^(\d{2}):(\d{2})$/.exec((timeHHMM || '').trim());
+  if (!match) return timeHHMM || '';
+  const totalMinutes = Number(match[1]) * 60 + Number(match[2]) + minutesToAdd;
+  const wrapped = ((totalMinutes % 1440) + 1440) % 1440;
+  const hh = String(Math.floor(wrapped / 60)).padStart(2, '0');
+  const mm = String(wrapped % 60).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+export function isAppointmentPastTolerance(
+  dateISO: string,
+  timeHHMM: string,
+  toleranceMinutes: number = BOOKING_ARRIVAL_TOLERANCE_MINUTES
+): { deadlineTime: string; isPast: boolean; minutesLate: number } {
+  const deadlineTime = addMinutesToTimeSlot(timeHHMM, toleranceMinutes);
+  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec((dateISO || '').trim());
+  const timeMatch = /^(\d{2}):(\d{2})$/.exec((timeHHMM || '').trim());
+  if (!dateMatch || !timeMatch) {
+    return { deadlineTime, isPast: false, minutesLate: 0 };
+  }
+  const scheduled = new Date(
+    Number(dateMatch[1]),
+    Number(dateMatch[2]) - 1,
+    Number(dateMatch[3]),
+    Number(timeMatch[1]),
+    Number(timeMatch[2]),
+    0,
+    0
+  );
+  const deadlineMs = scheduled.getTime() + toleranceMinutes * 60 * 1000;
+  const diffMs = Date.now() - deadlineMs;
+  if (diffMs <= 0) {
+    return { deadlineTime, isPast: false, minutesLate: 0 };
+  }
+  return {
+    deadlineTime,
+    isPast: true,
+    minutesLate: Math.max(1, Math.floor(diffMs / 60000)),
+  };
+}
 
 export interface BookingDepositBreakdown {
   required: boolean;
@@ -513,7 +556,7 @@ export interface BookingDepositBreakdown {
   remainingAmount: number;
 }
 
-/** Calculates mandatory 50% upfront deposit for customer-made paid bookings */
+/** Calculates mandatory 50% upfront deposit for paid bookings */
 export function calcBookingDeposit(
   totalPrice: number,
   coveredByPlan: boolean
@@ -554,6 +597,7 @@ export function buildManagementBookingWhatsAppMessage(input: {
   depositPaymentMethod?: string;
   coveredByPlan?: boolean;
 }): string {
+  const deadline = addMinutesToTimeSlot(input.time, BOOKING_ARRIVAL_TOLERANCE_MINUTES);
   const paymentLine = input.coveredByPlan
     ? 'Pagamento: Coberto pelo plano do Clube.'
     : input.depositFormatted
@@ -564,8 +608,9 @@ export function buildManagementBookingWhatsAppMessage(input: {
     `Cliente: ${input.customerName} (${input.customerPhone})`,
     `Veículo: ${input.vehicleLabel} · Placa: ${input.plate}`,
     `Serviço: ${input.service}`,
-    `Data e horário: ${input.dateBR} às ${input.time}`,
+    `Data e horário: ${input.dateBR} às ${input.time} (tolerância de ${BOOKING_ARRIVAL_TOLERANCE_MINUTES} min — até ${deadline})`,
     paymentLine,
+    `Regra: após ${deadline}, perde a vez e o sinal de 50%.`,
     `Favor confirmar este agendamento no painel ADM para avisar o cliente.`,
   ].join('\n');
 }
@@ -582,19 +627,46 @@ export function buildCustomerConfirmedWhatsAppMessage(input: {
   remainingFormatted?: string;
   coveredByPlan?: boolean;
 }): string {
+  const deadline = addMinutesToTimeSlot(input.time, BOOKING_ARRIVAL_TOLERANCE_MINUTES);
   const balanceNote = input.coveredByPlan
     ? 'Serviço coberto pelo seu plano do Clube.'
     : input.depositPaid && input.remainingFormatted
       ? `Sinal de 50% confirmado! Saldo restante na retirada: ${input.remainingFormatted}.`
       : '';
+  const toleranceNote = input.coveredByPlan
+    ? `Atenção: tolerância de ${BOOKING_ARRIVAL_TOLERANCE_MINUTES} minutos (chegue até ${deadline}). Após esse prazo, a vez é perdida.`
+    : `Atenção: tolerância de ${BOOKING_ARRIVAL_TOLERANCE_MINUTES} minutos (chegue até ${deadline}). Em caso de atraso ou não comparecimento, você perde a vez e o valor dos 50% do sinal.`;
   return [
     `Olá, ${input.customerFirstName}! Seu agendamento no ${input.shopName} foi CONFIRMADO pela gestão.`,
     `Serviço: ${input.service}`,
     `Veículo: ${input.vehicleLabel} (${input.plate})`,
     `Data e horário: ${input.dateBR} às ${input.time}`,
     balanceNote,
+    toleranceNote,
     `Te esperamos!`,
   ]
     .filter(Boolean)
     .join('\n');
+}
+
+export function buildNoShowForfeitedWhatsAppMessage(input: {
+  shopName: string;
+  customerFirstName: string;
+  vehicleLabel: string;
+  plate: string;
+  service: string;
+  dateBR: string;
+  time: string;
+  depositForfeitedFormatted?: string;
+}): string {
+  const deadline = addMinutesToTimeSlot(input.time, BOOKING_ARRIVAL_TOLERANCE_MINUTES);
+  const depositLine = input.depositForfeitedFormatted
+    ? `Conforme a regra de agendamento, o sinal de 50% (${input.depositForfeitedFormatted}) foi retido e não será devolvido.`
+    : 'Conforme a regra de agendamento, o horário foi liberado para o próximo cliente.';
+  return [
+    `Olá, ${input.customerFirstName}. Informamos que o prazo de tolerância de ${BOOKING_ARRIVAL_TOLERANCE_MINUTES} minutos (até ${deadline}) para o seu agendamento de ${input.service} (${input.vehicleLabel} · ${input.plate}) em ${input.dateBR} às ${input.time} no ${input.shopName} encerrou sem comparecimento.`,
+    `Sua vez foi perdida e o horário foi cancelado.`,
+    depositLine,
+    `Caso deseje um novo horário, faça um novo agendamento pelo aplicativo.`,
+  ].join('\n');
 }

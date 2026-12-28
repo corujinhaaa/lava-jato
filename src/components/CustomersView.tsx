@@ -83,6 +83,7 @@ export function CustomersView({
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   // Form fields
@@ -151,6 +152,8 @@ export function CustomersView({
 
   const openCreate = () => {
     setEditingId(null);
+    setConfirmDeleteId(null);
+    setFormError(null);
     setName('');
     setPhone('');
     setEmail('');
@@ -170,6 +173,8 @@ export function CustomersView({
 
   const openEdit = (c: Customer) => {
     setEditingId(c.id);
+    setConfirmDeleteId(null);
+    setFormError(null);
     setName(c.name);
     setPhone(c.phone);
     setEmail(c.email);
@@ -197,15 +202,38 @@ export function CustomersView({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
+    const cleanName = name.trim();
+    const cleanPhone = phone.replace(/\D/g, '');
+    const cleanPlate = formatPlate(plate);
+    const cleanModel = vehicleModel.trim();
+
+    if (!cleanName) {
+      setFormError('Informe o nome do cliente.');
+      return;
+    }
+    if (cleanPhone.length < 8) {
+      setFormError('Informe um telefone WhatsApp válido com DDD (mín. 8 dígitos).');
+      return;
+    }
+    if (cleanPlate.length < 5) {
+      setFormError('Informe uma placa válida.');
+      return;
+    }
+    if (!cleanModel) {
+      setFormError('Informe o modelo do carro.');
+      return;
+    }
+
     const payload = {
-      name: name.trim(),
-      phone: phone.replace(/\D/g, ''),
+      name: cleanName,
+      phone: cleanPhone,
       email: email.trim(),
       birthDate: birthDate.trim() || undefined,
-      vehicleModel: vehicleModel.trim(),
+      vehicleModel: cleanModel,
       vehicleColor: vehicleColor.trim() || 'Não informada',
       vehicleCategory,
-      plate: formatPlate(plate),
+      plate: cleanPlate,
       planId: planId ? (planId as PlanTierId) : null,
       stamps: Math.max(0, Math.min(loyaltySettings.stampsGoal, Number(stamps) || 0)),
       whatsappOptIn,
@@ -915,6 +943,15 @@ export function CustomersView({
                   className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg resize-none"
                 />
               </div>
+
+              {formError && (
+                <p
+                  className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3.5 py-2.5"
+                  role="alert"
+                >
+                  {formError}
+                </p>
+              )}
 
               <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
                 <button

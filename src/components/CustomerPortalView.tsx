@@ -45,6 +45,8 @@ import {
   vectorDistanceMeters,
 } from '../utils/geo';
 import {
+  addMinutesToTimeSlot,
+  BOOKING_ARRIVAL_TOLERANCE_MINUTES,
   buildManagementBookingWhatsAppMessage,
   calcBookingDeposit,
   getClubSecondWashDiscountInfo,
@@ -63,6 +65,10 @@ import {
   getVehicleCategoryMeta,
   resolveCustomerVehicleCategory,
 } from '../utils/vehicles';
+import {
+  LiveRampLineupCard,
+  buildLocalQueueSnapshot,
+} from './LiveRampLineupCard';
 import { ScannableQrImage } from './ScannableLoyaltyCard';
 import { MotosView, type MotoBookingPayload } from './MotosView';
 import { UberView } from './UberView';
@@ -122,6 +128,10 @@ interface CustomerPortalViewProps {
     paymentMethod?: PaymentMethod
   ) => void;
   onRedeemPartnerCoupon: (partnerId: string) => void;
+  /** True when opened from public /cliente link — hides other-customer switcher */
+  isPublicCustomerMode?: boolean;
+  publicAuth?: { phone: string; plate: string };
+  onPublicLogout?: () => void;
 }
 
 export function CustomerPortalView({
@@ -148,6 +158,9 @@ export function CustomerPortalView({
   onMoveCustomerOnRadar,
   onUpgradePlan,
   onRedeemPartnerCoupon,
+  isPublicCustomerMode = false,
+  publicAuth,
+  onPublicLogout,
 }: CustomerPortalViewProps) {
   const today = formatTodayISO();
   const [subTab, setSubTab] = useState<
@@ -191,6 +204,69 @@ export function CustomerPortalView({
         </p>
       </div>
     );
+  }
+
+  // Locate birthDate for the logged-in customer (also cross-matching normalized phone + plate)
+  const normalizePhone = (p?: string) => (p ?? '').replace(/\D/g, '');
+  const normalizePlate = (p?: string) => (p ?? '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  const targetPhone = normalizePhone(customer.phone);
+  const targetPlate = normalizePlate(customer.plate);
+  const matchedByPhoneAndPlate =
+    targetPhone.length > 0 && targetPlate.length > 0
+      ? customers.find(
+          (c) =>
+            normalizePhone(c.phone) === targetPhone &&
+            normalizePlate(c.plate) === targetPlate &&
+            Boolean(c.birthDate?.trim())
+        )
+      : undefined;
+  const rawBirthDate = (customer.birthDate ?? matchedByPhoneAndPlate?.birthDate ?? '').trim();
+
+  // Extract strictly day & month (ignoring year), immune to timezone/DST and year rollover
+  const now = new Date();
+  const todayDay = now.getDate();
+  const todayMonth = now.getMonth() + 1;
+
+  let birthDay: number | null = null;
+  let birthMonth: number | null = null;
+  if (rawBirthDate) {
+    const dateOnly = rawBirthDate.split('T')[0];
+    if (dateOnly.includes('-')) {
+      const parts = dateOnly.split('-').map(Number);
+      if (parts.length === 3 && !Number.isNaN(parts[1]) && !Number.isNaN(parts[2])) {
+        birthMonth = parts[1];
+        birthDay = parts[2];
+      }
+    } else if (dateOnly.includes('/')) {
+      const parts = dateOnly.split('/').map(Number);
+      if (parts.length >= 2 && !Number.isNaN(parts[0]) && !Number.isNaN(parts[1])) {
+        birthDay = parts[0];
+        birthMonth = parts[1];
+      }
+    }
+  }
+
+  let isBirthdayBannerActive = false;
+  if (
+    birthDay !== null &&
+    birthMonth !== null &&
+    birthMonth >= 1 &&
+    birthMonth <= 12 &&
+    birthDay >= 1 &&
+    birthDay <= 31
+  ) {
+    const todayUtc = Date.UTC(now.getFullYear(), todayMonth - 1, todayDay);
+    const makeSafeBdayUtc = (year: number, month: number, day: number) => {
+      const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+      const safeDay = month === 2 && day === 29 && !isLeap ? 28 : day;
+      return Date.UTC(year, month - 1, safeDay);
+    };
+    let lastBdayUtc = makeSafeBdayUtc(now.getFullYear(), birthMonth, birthDay);
+    if (lastBdayUtc > todayUtc) {
+      lastBdayUtc = makeSafeBdayUtc(now.getFullYear() - 1, birthMonth, birthDay);
+    }
+    const diffDays = Math.floor((todayUtc - lastBdayUtc) / 86400000);
+    isBirthdayBannerActive = diffDays >= 0 && diffDays <= 7;
   }
 
   const rank = getPlanRankInfo(customer.planId, plans);
@@ -280,6 +356,9 @@ export function CustomerPortalView({
         `Sinal 50% pago (${formatCurrencyBRL(bookingDeposit.depositAmount)} via ${effectiveDepositMethod})`
       );
     }
+    finalNotesParts.push(
+      `Tolerância ${BOOKING_ARRIVAL_TOLERANCE_MINUTES} min (até ${addMinutesToTimeSlot(time, BOOKING_ARRIVAL_TOLERANCE_MINUTES)})`
+    );
     if (notes.trim()) finalNotesParts.push(notes.trim());
     const finalNotes = finalNotesParts.length > 0 ? finalNotesParts.join(' · ') : undefined;
 
@@ -401,6 +480,23 @@ export function CustomerPortalView({
 
   return (
     <div className="space-y-6">
+      {/* Birthday Free Wash Banner (top of Customer Portal, depends ONLY on day/month vs today + 7 days) */}
+      {isBirthdayBannerActive && (
+        <section
+          className="rounded-2xl bg-yellow-400 text-slate-950 p-5 sm:p-7 border-2 border-yellow-500 shadow-lg flex items-center gap-4"
+          role="alert"
+        >
+          <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-yellow-300 border border-yellow-500/60 flex items-center justify-center shrink-0">
+            <Gift className="w-7 h-7 sm:w-8 sm:h-8 text-slate-950" />
+          </div>
+          <div className="min-w-0">
+            <p className="font-display text-lg sm:text-2xl font-bold leading-snug text-slate-950">
+              🎉 Parabéns! Você ganhou 1 lavagem GRÁTIS de aniversário!
+            </p>
+          </div>
+        </section>
+      )}
+
       {/* Unread Car Ready Highlight Banner */}
       {unreadCarReadyAlert && (
         <section
@@ -473,7 +569,10 @@ export function CustomerPortalView({
               {lastBookingNotice.depositAmount > 0
                 ? `Sinal de 50% pago: ${formatCurrencyBRL(lastBookingNotice.depositAmount)} (${lastBookingNotice.depositPaymentMethod}). Saldo restante na retirada: ${formatCurrencyBRL(lastBookingNotice.remainingAmount)}. `
                 : 'Serviço coberto pelo seu plano do Clube. '}
-              Envie a notificação no WhatsApp da gestão para confirmar seu atendimento.
+              <strong className="text-amber-900">
+                Chegue até {addMinutesToTimeSlot(lastBookingNotice.time, BOOKING_ARRIVAL_TOLERANCE_MINUTES)} ({BOOKING_ARRIVAL_TOLERANCE_MINUTES} min de tolerância)
+              </strong>{' '}
+              — após esse prazo, perde a vez{lastBookingNotice.depositAmount > 0 ? ' e o dinheiro dos 50%' : ''}.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -518,27 +617,39 @@ export function CustomerPortalView({
         </div>
 
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
-          <label className="text-xs text-slate-500 flex flex-col gap-1">
-            <span>Visualizar conta do cliente</span>
-            <select
-              value={customer.id}
-              onChange={(e) => onSelectCustomer(e.target.value)}
-              className="min-h-[48px] sm:min-h-[40px] px-3.5 py-2.5 text-base sm:text-sm font-medium text-slate-900 border border-slate-200 rounded-xl bg-white w-full sm:min-w-[220px]"
-            >
-              {customers.map((c) => {
-                const r = getPlanRankInfo(c.planId, plans);
-                const unread = notifications.filter(
-                  (n) => n.customerId === c.id && !n.readByCustomer
-                ).length;
-                return (
-                  <option key={c.id} value={c.id}>
-                    {c.name} — {r.planName}
-                    {unread > 0 ? ` (${unread} nova${unread > 1 ? 's' : ''})` : ''}
-                  </option>
-                );
-              })}
-            </select>
-          </label>
+          {isPublicCustomerMode ? (
+            onPublicLogout ? (
+              <button
+                type="button"
+                onClick={onPublicLogout}
+                className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                Sair da conta
+              </button>
+            ) : null
+          ) : (
+            <label className="text-xs text-slate-500 flex flex-col gap-1">
+              <span>Visualizar conta do cliente</span>
+              <select
+                value={customer.id}
+                onChange={(e) => onSelectCustomer(e.target.value)}
+                className="min-h-[48px] sm:min-h-[40px] px-3.5 py-2.5 text-base sm:text-sm font-medium text-slate-900 border border-slate-200 rounded-xl bg-white w-full sm:min-w-[220px]"
+              >
+                {customers.map((c) => {
+                  const r = getPlanRankInfo(c.planId, plans);
+                  const unread = notifications.filter(
+                    (n) => n.customerId === c.id && !n.readByCustomer
+                  ).length;
+                  return (
+                    <option key={c.id} value={c.id}>
+                      {c.name} — {r.planName}
+                      {unread > 0 ? ` (${unread} nova${unread > 1 ? 's' : ''})` : ''}
+                    </option>
+                  );
+                })}
+              </select>
+            </label>
+          )}
         </div>
       </section>
 
@@ -580,9 +691,26 @@ export function CustomerPortalView({
         ))}
       </div>
 
-      {/* Sub-tab 1: Home, Wash Notifications Inbox & Digital Loyalty Card */}
+      {/* Sub-tab 1: Home, Live Ramp Lineup, Wash Notifications Inbox & Digital Loyalty Card */}
       {subTab === 'inicio' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="space-y-6">
+          <LiveRampLineupCard
+            pollRemote={isPublicCustomerMode}
+            publicAuth={publicAuth}
+            snapshot={
+              isPublicCustomerMode
+                ? undefined
+                : buildLocalQueueSnapshot({
+                    date: today,
+                    appointments,
+                    customers,
+                    plans,
+                    currentCustomerId: customer.id,
+                  })
+            }
+            variant="full"
+          />
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left Column: Loyalty Card + Proximity Test */}
           <div className="lg:col-span-7 space-y-6">
             {/* Digital Loyalty Card */}
@@ -836,6 +964,18 @@ export function CustomerPortalView({
                             {a.managementConfirmed ? ' · Confirmado pela gestão' : ''}
                             {apptReceipt ? ` · ${apptReceipt.receiptNumber}` : ''}
                           </p>
+                          {a.noShowForfeited ? (
+                            <p className="text-[11px] font-semibold text-rose-700 mt-0.5">
+                              Perdeu a vez (tolerância de {a.arrivalToleranceMinutes ?? BOOKING_ARRIVAL_TOLERANCE_MINUTES} min encerrada)
+                              {a.depositForfeited && a.depositAmount
+                                ? ` · Sinal 50% (${formatCurrencyBRL(a.depositAmount)}) retido`
+                                : ''}
+                            </p>
+                          ) : a.status === 'Pendente' || a.status === 'Confirmado' ? (
+                            <p className="text-[11px] font-medium text-amber-800 mt-0.5 tabular-nums">
+                              Chegue até {a.arrivalDeadlineTime ?? addMinutesToTimeSlot(a.time, BOOKING_ARRIVAL_TOLERANCE_MINUTES)} ({a.arrivalToleranceMinutes ?? BOOKING_ARRIVAL_TOLERANCE_MINUTES} min de tolerância — após isso perde a vez{a.depositPaid ? ' e os 50%' : ''})
+                            </p>
+                          ) : null}
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
                           <span className="font-mono font-semibold text-slate-700">
@@ -860,6 +1000,7 @@ export function CustomerPortalView({
                 </ul>
               )}
             </section>
+          </div>
           </div>
         </div>
       )}
@@ -953,15 +1094,15 @@ export function CustomerPortalView({
               </div>
             )}
 
-            {bookingDeposit.required && (
+            {bookingDeposit.required ? (
               <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-3">
                 <div>
                   <p className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
                     <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                    Pagamento obrigatório de 50% para concluir o agendamento
+                    Agendamento somente mediante pagamento de 50%
                   </p>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Após concluir o sinal, envie a notificação no WhatsApp da gestão para confirmar seu horário.
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    Sem efetuar o pagamento dos 50%, o agendamento não será efetuado.
                   </p>
                 </div>
 
@@ -986,6 +1127,13 @@ export function CustomerPortalView({
                   </div>
                 </div>
 
+                <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2.5 text-xs text-amber-950 leading-relaxed tabular-nums">
+                  <strong>Regra de tolerância ({BOOKING_ARRIVAL_TOLERANCE_MINUTES} minutos):</strong>{' '}
+                  após o horário agendado (<strong>{time}</strong>), você tem até{' '}
+                  <strong>{addMinutesToTimeSlot(time, BOOKING_ARRIVAL_TOLERANCE_MINUTES)}</strong>{' '}
+                  para chegar. Caso não compareça, <strong>perderá a vez e o dinheiro dos 50%</strong>.
+                </div>
+
                 <PaymentMethodSelector
                   value={effectiveDepositMethod}
                   onChange={setDepositPaymentMethod}
@@ -1006,9 +1154,19 @@ export function CustomerPortalView({
                     <strong className="font-mono">
                       {formatCurrencyBRL(bookingDeposit.depositAmount)}
                     </strong>
-                    ) via {effectiveDepositMethod} para concluir meu agendamento.
+                    ) via {effectiveDepositMethod} e estou ciente da tolerância de{' '}
+                    <strong>{BOOKING_ARRIVAL_TOLERANCE_MINUTES} minutos</strong> (após{' '}
+                    <strong className="font-mono">{addMinutesToTimeSlot(time, BOOKING_ARRIVAL_TOLERANCE_MINUTES)}</strong>
+                    , perco a vez e o valor dos 50%).
                   </span>
                 </label>
+              </div>
+            ) : (
+              <div className="rounded-lg bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-xs text-amber-950 leading-relaxed tabular-nums">
+                <strong>Tolerância de {BOOKING_ARRIVAL_TOLERANCE_MINUTES} minutos:</strong>{' '}
+                após o horário agendado (<strong>{time}</strong>), chegue até{' '}
+                <strong>{addMinutesToTimeSlot(time, BOOKING_ARRIVAL_TOLERANCE_MINUTES)}</strong>{' '}
+                para não perder a vez.
               </div>
             )}
 

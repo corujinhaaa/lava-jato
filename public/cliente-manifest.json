@@ -1,0 +1,44 @@
+{
+  "id": "/cliente",
+  "name": "Coruja Lava Jato — Área do Cliente",
+  "short_name": "Coruja",
+  "description": "Acompanhe a fila da rampa em tempo real, seu cartão fidelidade digital, agendamentos e recibos do Coruja Lava Jato.",
+  "start_url": "/cliente",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "portrait-primary",
+  "theme_color": "#0369a1",
+  "background_color": "#0f172a",
+  "lang": "pt-BR",
+  "categories": ["lifestyle", "utilities"],
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Ver fila da rampa",
+      "short_name": "Fila",
+      "description": "Veja se a rampa está livre agora",
+      "url": "/cliente",
+      "icons": [{ "src": "/pwa-192x192.png", "sizes": "192x192" }]
+    }
+  ]
+}

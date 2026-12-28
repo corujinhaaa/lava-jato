@@ -18,7 +18,9 @@ import {
   Lock,
   MapPin,
   MessageCircle,
+  Package,
   Play,
+  ShieldCheck,
   Sparkles,
   UserPlus,
   Wallet,
@@ -46,6 +48,8 @@ import {
   getBirthdayStatus,
 } from '../utils/geo';
 import {
+  addMinutesToTimeSlot,
+  BOOKING_ARRIVAL_TOLERANCE_MINUTES,
   getPlanPriceForCategory,
   getPlanRankInfo,
   sortAppointmentsByPriority,
@@ -53,6 +57,10 @@ import {
   type ScreenThemePalette,
 } from '../utils/plans';
 import { resolveCustomerVehicleCategory } from '../utils/vehicles';
+import {
+  LiveRampLineupCard,
+  buildLocalQueueSnapshot,
+} from './LiveRampLineupCard';
 import { AnimatedOwlLogo } from './ui/AnimatedOwlLogo';
 import { PWAInstallButton } from './ui/PWAInstallButton';
 import { ResilientImage } from './ui/ResilientImage';
@@ -75,6 +83,8 @@ interface DashboardViewProps {
   onSendBirthdayGift: (customerId: string) => void;
   onLogWhatsApp: (customer: Customer, message: string, type: NotificationLog['type']) => void;
   insideRadiusCount: number;
+  lowStockCount?: number;
+  onOpenBackupSecurity?: () => void;
 }
 
 export function DashboardView({
@@ -95,6 +105,8 @@ export function DashboardView({
   onSendBirthdayGift,
   onLogWhatsApp,
   insideRadiusCount,
+  lowStockCount = 0,
+  onOpenBackupSecurity,
 }: DashboardViewProps) {
   const today = formatTodayISO();
   const todayAppointments = sortAppointmentsByPriority(
@@ -401,6 +413,33 @@ export function DashboardView({
             <MapPin className="w-5 h-5 text-slate-700 shrink-0" />
             <span className="text-sm font-semibold text-slate-900 truncate">Radar 1000m</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('estoque')}
+            className={`col-span-2 lg:col-span-2 min-h-[52px] flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border text-sm font-semibold active:scale-[0.99] transition cursor-pointer ${
+              lowStockCount > 0
+                ? 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
+                : 'bg-white border-slate-200 text-slate-900 hover:bg-slate-50'
+            }`}
+          >
+            <Package className="w-4 h-4 shrink-0" />
+            <span>
+              Estoque & Balanço
+              {lowStockCount > 0 ? ` (${lowStockCount} baixo)` : ''}
+            </span>
+          </button>
+
+          {onOpenBackupSecurity && (
+            <button
+              type="button"
+              onClick={onOpenBackupSecurity}
+              className="col-span-2 lg:col-span-2 min-h-[52px] flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 active:scale-[0.99] transition cursor-pointer"
+            >
+              <ShieldCheck className="w-4 h-4 shrink-0" />
+              <span>Backup, Link do Cliente e Senha</span>
+            </button>
+          )}
         </div>
       </section>
 
@@ -447,6 +486,18 @@ export function DashboardView({
           </p>
         </div>
       </section>
+
+      {/* Live Ramp Lineup Preview (exact view customers see on /cliente) */}
+      <LiveRampLineupCard
+        snapshot={buildLocalQueueSnapshot({
+          date: today,
+          appointments,
+          customers,
+          plans,
+        })}
+        variant="full"
+        modeLabel="Visão dos clientes na rampa agora"
+      />
 
       {/* Main Split: Priority Wash Queue + Club Rank Hierarchy & Summaries */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -539,7 +590,13 @@ export function DashboardView({
                                   : 'text-amber-700'
                           }`}
                         >
-                          {appt.status}
+                          {appt.noShowForfeited
+                            ? `Perdeu a vez (+${appt.arrivalToleranceMinutes ?? BOOKING_ARRIVAL_TOLERANCE_MINUTES} min)${appt.depositForfeited ? ' · Sinal 50% retido' : ''}`
+                            : appt.status}
+                          {!appt.noShowForfeited &&
+                          (appt.status === 'Pendente' || appt.status === 'Confirmado')
+                            ? ` · Até ${appt.arrivalDeadlineTime ?? addMinutesToTimeSlot(appt.time, appt.arrivalToleranceMinutes ?? BOOKING_ARRIVAL_TOLERANCE_MINUTES)}`
+                            : ''}
                           {appt.vipFastTrack ? ' · Passe rápido VIP' : ''}
                           {appt.stampAwarded ? ' · +1 selo concedido' : ''}
                           {receipt ? ` · ${receipt.receiptNumber}` : ''}
@@ -551,7 +608,7 @@ export function DashboardView({
                       <button
                         type="button"
                         onClick={() => onOpenReceipt(appt.id)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        className="inline-flex items-center gap-1.5 min-h-[40px] sm:min-h-[34px] px-3.5 sm:px-3 py-2 sm:py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                         title={receipt ? `Ver recibo ${receipt.receiptNumber}` : 'Emitir recibo com CNPJ'}
                       >
                         <FileText className="w-3.5 h-3.5" />
@@ -561,10 +618,10 @@ export function DashboardView({
                         <button
                           type="button"
                           onClick={() => onUpdateAppointmentStatus(appt.id, 'Em lavagem')}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                          className="inline-flex items-center gap-1.5 min-h-[40px] sm:min-h-[34px] px-3.5 sm:px-3 py-2 sm:py-1.5 rounded-lg border border-sky-200 bg-sky-50 text-xs font-semibold text-sky-800 hover:bg-sky-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                         >
-                          <Play className="w-3 h-3" />
-                          Iniciar
+                          <Play className="w-3.5 h-3.5" />
+                          No Pátio (Iniciar)
                         </button>
                       ) : null}
 
@@ -572,10 +629,10 @@ export function DashboardView({
                         <button
                           type="button"
                           onClick={() => onUpdateAppointmentStatus(appt.id, 'Concluído')}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                          className="inline-flex items-center gap-1.5 min-h-[40px] sm:min-h-[34px] px-3.5 sm:px-3 py-2 sm:py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
-                          Concluir e avisar
+                          Pronto e avisar
                         </button>
                       ) : null}
 
@@ -583,7 +640,7 @@ export function DashboardView({
                         <button
                           type="button"
                           onClick={() => onNotifyCarReady(appt.id)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-sky-200 bg-sky-50 text-sky-800 text-xs font-medium hover:bg-sky-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                          className="inline-flex items-center gap-1.5 min-h-[40px] sm:min-h-[34px] px-3.5 sm:px-3 py-2 sm:py-1.5 rounded-lg border border-sky-200 bg-sky-50 text-sky-800 text-xs font-medium hover:bg-sky-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                           title="Notificar pelo aplicativo que o carro está pronto"
                         >
                           <Bell className="w-3.5 h-3.5" />
@@ -597,7 +654,7 @@ export function DashboardView({
                           target="_blank"
                           rel="noopener noreferrer"
                           onClick={() => onLogWhatsApp(customer, readyMsg, 'carro_pronto')}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 text-xs font-medium hover:bg-emerald-100 transition-colors whitespace-nowrap shrink-0"
+                          className="inline-flex items-center gap-1.5 min-h-[40px] sm:min-h-[34px] px-3.5 sm:px-3 py-2 sm:py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 text-xs font-semibold hover:bg-emerald-100 transition-colors whitespace-nowrap shrink-0"
                           title="Enviar atualização via WhatsApp"
                         >
                           <MessageCircle className="w-3.5 h-3.5" />

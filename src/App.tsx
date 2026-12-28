@@ -12,31 +12,42 @@ import {
   Car,
   CreditCard,
   Database,
-  Download,
   FileText,
   LayoutDashboard,
   LayoutGrid,
+  LogOut,
   MessageCircle,
+  Package,
   QrCode,
   Radar,
+  RefreshCw,
   ShieldCheck,
+  Smartphone,
   Sparkles,
   UserCircle2,
   Users,
   Wallet,
   X,
 } from 'lucide-react';
+import { AdminAuthGate } from './components/AdminAuthGate';
 import { AppointmentsView } from './components/AppointmentsView';
+import { BackupSecurityModal } from './components/BackupSecurityModal';
+import {
+  CustomerPortalAuthGate,
+  type PublicCustomerSession,
+} from './components/CustomerPortalAuthGate';
 import { CustomerPortalView } from './components/CustomerPortalView';
 import { CustomersView } from './components/CustomersView';
 import { DashboardView } from './components/DashboardView';
 import { FinanceView } from './components/FinanceView';
+import { InventoryView } from './components/InventoryView';
 import { LoyaltyPartnersView } from './components/LoyaltyPartnersView';
 import { PlansView } from './components/PlansView';
 import { ProximityWhatsAppView } from './components/ProximityWhatsAppView';
 import { LoyaltyScannerModal } from './components/LoyaltyScannerModal';
 import { ReceiptModal } from './components/ReceiptModal';
 import { PrintableLoyaltyCardModal } from './components/ScannableLoyaltyCard';
+import { ShareAppModal } from './components/ShareAppModal';
 import { AnimatedOwlLogo } from './components/ui/AnimatedOwlLogo';
 import { OfflineIndicator } from './components/ui/OfflineIndicator';
 import { PWAInstallButton } from './components/ui/PWAInstallButton';
@@ -57,6 +68,9 @@ import type {
   ExtraService,
   FinancialEntry,
   FinancialSettings,
+  InventoryItem,
+  InventoryMovement,
+  InventoryMovementType,
   LoyaltySettings,
   NavSection,
   NotificationLog,
@@ -68,6 +82,7 @@ import type {
   ScreenThemeId,
   ServiceReceipt,
   SubscriptionPlan,
+  UberPartnerGroup,
 } from './types/lavajato';
 import {
   buildBirthdayCouponCode,
@@ -83,8 +98,12 @@ import {
   vectorDistanceMeters,
 } from './utils/geo';
 import {
+  addMinutesToTimeSlot,
+  BOOKING_ARRIVAL_TOLERANCE_MINUTES,
   buildCustomerConfirmedWhatsAppMessage,
   buildManagementBookingWhatsAppMessage,
+  buildNoShowForfeitedWhatsAppMessage,
+  calcBookingDeposit,
   DEFAULT_PLAN_CATEGORY_PRICES,
   getPlanPriceForCategory,
   getPlanRankInfo,
@@ -96,7 +115,29 @@ import {
   resolveCustomerVehicleCategory,
 } from './utils/vehicles';
 
+import {
+  fetchAdminAuthStatus,
+  logoutAdminSession,
+} from './utils/adminAuth';
+import {
+  computeSyncOps,
+  loadPendingSyncQueue,
+  mergeSyncOps,
+  savePendingSyncQueue,
+  type SyncOp,
+} from './utils/syncQueue';
+
 const STORAGE_KEY = 'brilho_urbano_lavajato_v2';
+
+function detectInitialAppMode(): AppViewMode {
+  if (typeof window === 'undefined') return 'adm';
+  const path = window.location.pathname.toLowerCase();
+  const params = new URLSearchParams(window.location.search);
+  if (path.startsWith('/cliente') || params.get('modo') === 'cliente') {
+    return 'cliente';
+  }
+  return 'adm';
+}
 
 interface ToastItem {
   id: string;
@@ -124,6 +165,7 @@ const NAV_ITEMS: Array<{
   { id: 'fidelidade', label: 'Fidelidade & Parceiros', shortLabel: 'Clube', icon: Award },
   { id: 'planos', label: 'Planos', shortLabel: 'Planos', icon: CreditCard },
   { id: 'financeiro', label: 'Financeiro', shortLabel: 'Caixa', icon: Wallet },
+  { id: 'estoque', label: 'Estoque', shortLabel: 'Estoque', icon: Package },
   { id: 'proximidade', label: 'Radar 1000 m', shortLabel: 'Radar', icon: Radar },
 ];
 
@@ -248,6 +290,15 @@ function hydrateAppData(raw: Partial<AppData> | null | undefined): AppData {
         ...(raw.financialSettings?.acceptedMethods ?? {}),
       },
     },
+    inventoryItems: Array.isArray(raw.inventoryItems)
+      ? raw.inventoryItems
+      : seed.inventoryItems,
+    inventoryMovements: Array.isArray(raw.inventoryMovements)
+      ? raw.inventoryMovements
+      : seed.inventoryMovements,
+    uberGroups: Array.isArray(raw.uberGroups)
+      ? raw.uberGroups
+      : seed.uberGroups,
     activeScreenTheme: raw.activeScreenTheme ?? 'gestao',
   };
 }
@@ -266,7 +317,7 @@ function loadCachedData(): AppData {
 
 export default function App() {
   const [data, setData] = useState<AppData>(loadCachedData);
-  const [appMode, setAppMode] = useState<AppViewMode>('adm');
+  const [appMode, setAppMode] = useState<AppViewMode>(detectInitialAppMode);
   const [activeSection, setActiveSection] = useState<NavSection>('dashboard');
   const [portalCustomerId, setPortalCustomerId] = useState<string>(
     () => data.customers[0]?.id ?? ''
@@ -275,56 +326,254 @@ export default function App() {
   const [activeReceiptModal, setActiveReceiptModal] = useState<ServiceReceipt | null>(null);
   const [activeQrCardCustomerId, setActiveQrCardCustomerId] = useState<string | null>(null);
   const [scannerModalOpen, setScannerModalOpen] = useState(false);
+  const [backupModalOpen, setBackupModalOpen] = useState(false);
+  const [shareAppModalOpen, setShareAppModalOpen] = useState(false);
   const [toast, setToast] = useState<ToastItem | null>(null);
+
+  // Admin auth state (session token lives strictly in React memory)
+  const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [authLoaded, setAuthLoaded] = useState(false);
+  const [authConfigured, setAuthConfigured] = useState(false);
+  const [authMode, setAuthMode] = useState<'env' | 'file' | 'unset'>('unset');
+
+  // Public customer portal state (used on /cliente when not logged in as admin)
+  const [publicSession, setPublicSession] = useState<PublicCustomerSession | null>(null);
+  const [publicPortalMeta, setPublicPortalMeta] = useState<{
+    plans: SubscriptionPlan[];
+    extraServices: ExtraService[];
+    partners: PartnerOffer[];
+    proximityConfig: ProximityConfig | null;
+    loyaltySettings: LoyaltySettings | null;
+    financialSettings: Partial<FinancialSettings> | null;
+  } | null>(null);
+
+  // Sync & offline queue state
   const [dbState, setDbState] = useState<'loading' | 'connected' | 'saving' | 'offline'>('loading');
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
+  const [pendingOpsCount, setPendingOpsCount] = useState<number>(
+    () => loadPendingSyncQueue().length
+  );
   const hydratedFromServerRef = useRef(false);
+  const skipNextSaveRef = useRef(false);
+  const lastSyncedDataRef = useRef<AppData>(data);
+  const latestDataRef = useRef<AppData>(data);
+  const pendingQueueRef = useRef<SyncOp[]>(loadPendingSyncQueue());
+  const flushingRef = useRef(false);
+  const adminTokenRef = useRef<string | null>(null);
+  latestDataRef.current = data;
+  adminTokenRef.current = adminToken;
 
-  // Load persisted data from server database on mount
+  const updatePendingQueue = (ops: SyncOp[]) => {
+    pendingQueueRef.current = ops;
+    setPendingOpsCount(ops.length);
+    savePendingSyncQueue(ops);
+  };
+
+  // Switch between /admin and /cliente cleanly in URL history
+  const navigateMode = (nextMode: AppViewMode) => {
+    setAppMode(nextMode);
+    if (typeof window !== 'undefined') {
+      const targetPath = nextMode === 'cliente' ? '/cliente' : '/admin';
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({ mode: nextMode }, '', targetPath);
+      }
+    }
+  };
+
+  // Serve dedicated customer manifest when on /cliente so installed app opens straight into Customer Portal
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const link = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
+    if (!link) return;
+    const nextHref = appMode === 'cliente' ? '/cliente-manifest.json' : '/manifest.json';
+    if (link.getAttribute('href') !== nextHref) {
+      link.setAttribute('href', nextHref);
+    }
+  }, [appMode]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setAppMode(detectInitialAppMode());
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  // Load auth status & public portal metadata on mount
   useEffect(() => {
     let active = true;
-    fetch('/api/db')
+    fetchAdminAuthStatus(null)
+      .then((status) => {
+        if (!active) return;
+        setAuthConfigured(status.configured);
+        setAuthMode(status.mode);
+      })
+      .catch(() => {
+        // Keep defaults if offline
+      })
+      .finally(() => {
+        if (active) setAuthLoaded(true);
+      });
+
+    fetch('/api/public/portal-info')
       .then(async (res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        if (!res.ok) return null;
         return (await res.json()) as {
           initialized: boolean;
-          updatedAt: string | null;
-          data: Partial<AppData> | null;
+          plans: SubscriptionPlan[];
+          extraServices: ExtraService[];
+          partners: PartnerOffer[];
+          proximityConfig: ProximityConfig | null;
+          loyaltySettings: LoyaltySettings | null;
+          financialSettings: Partial<FinancialSettings> | null;
         };
       })
-      .then((payload) => {
-        if (!active) return;
-        if (payload.initialized && payload.data) {
-          const hydrated = hydrateAppData(payload.data);
-          setData(hydrated);
-          setLastSavedAt(payload.updatedAt);
-          if (hydrated.customers[0]) {
-            setPortalCustomerId((prev) =>
-              hydrated.customers.some((c) => c.id === prev) ? prev : hydrated.customers[0].id
-            );
-          }
-          try {
-            window.localStorage.setItem(STORAGE_KEY, JSON.stringify(hydrated));
-          } catch {
-            // Ignore restricted storage or quota errors without flagging server offline
-          }
-        } else {
-          const initial = loadCachedData();
-          void fetch('/api/db', {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ data: initial }),
-          })
-            .then((r) => r.json())
-            .then((saved: { updatedAt?: string }) => {
-              if (active && saved.updatedAt) setLastSavedAt(saved.updatedAt);
-            })
-            .catch(() => {
-              // Ignored on init
-            });
+      .then((info) => {
+        if (active && info && info.initialized) {
+          setPublicPortalMeta({
+            plans: info.plans,
+            extraServices: info.extraServices,
+            partners: info.partners,
+            proximityConfig: info.proximityConfig,
+            loyaltySettings: info.loyaltySettings,
+            financialSettings: info.financialSettings,
+          });
         }
-        hydratedFromServerRef.current = true;
-        setDbState('connected');
+      })
+      .catch(() => {
+        // Fallback to bundled defaults offline
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Flush queued granular ops to /api/sync/ops
+  const flushSyncQueue = async (tokenOverride?: string): Promise<boolean> => {
+    const token = tokenOverride ?? adminTokenRef.current;
+    if (!token || flushingRef.current) return false;
+    const opsToSend = [...pendingQueueRef.current];
+    if (opsToSend.length === 0) return true;
+
+    flushingRef.current = true;
+    // Clear queue before sending so mid-flight edits start a fresh batch instead of
+    // coalescing into indices 0..opsToSend.length-1 and getting silently sliced off.
+    updatePendingQueue([]);
+    setDbState('saving');
+    try {
+      const res = await fetch('/api/sync/ops', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ ops: opsToSend }),
+      });
+      if (res.status === 401) {
+        updatePendingQueue(mergeSyncOps(opsToSend, pendingQueueRef.current));
+        setAdminToken(null);
+        setDbState('offline');
+        return false;
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const payload = (await res.json()) as {
+        updatedAt?: string;
+        data?: Partial<AppData>;
+      };
+      if (payload.updatedAt) setLastSavedAt(payload.updatedAt);
+      if (pendingQueueRef.current.length === 0 && payload.data) {
+        const hydrated = hydrateAppData(payload.data);
+        lastSyncedDataRef.current = hydrated;
+        skipNextSaveRef.current = true;
+        setData(hydrated);
+      }
+      setDbState('connected');
+      return true;
+    } catch {
+      updatePendingQueue(mergeSyncOps(opsToSend, pendingQueueRef.current));
+      setDbState('offline');
+      return false;
+    } finally {
+      flushingRef.current = false;
+    }
+  };
+
+  // Pull latest server state (conflict-free when queue is empty)
+  const pullFromServer = async (tokenOverride?: string): Promise<void> => {
+    const token = tokenOverride ?? adminTokenRef.current;
+    if (!token) return;
+    const res = await fetch('/api/db', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (res.status === 401) {
+      setAdminToken(null);
+      throw new Error('Sessão expirada.');
+    }
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const payload = (await res.json()) as {
+      initialized: boolean;
+      updatedAt: string | null;
+      data: Partial<AppData> | null;
+    };
+    if (payload.initialized && payload.data) {
+      const hydrated = hydrateAppData(payload.data);
+      lastSyncedDataRef.current = hydrated;
+      skipNextSaveRef.current = true;
+      setData(hydrated);
+      setLastSavedAt(payload.updatedAt);
+      if (hydrated.customers[0]) {
+        setPortalCustomerId((prev) =>
+          hydrated.customers.some((c) => c.id === prev) ? prev : hydrated.customers[0].id
+        );
+      }
+      try {
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(hydrated));
+      } catch {
+        // Ignore storage errors
+      }
+    } else if (!payload.initialized) {
+      const initial = latestDataRef.current;
+      const initRes = await fetch('/api/db', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ data: initial }),
+      });
+      if (!initRes.ok) throw new Error(`HTTP ${initRes.status}`);
+      const saved = (await initRes.json()) as { updatedAt?: string };
+      lastSyncedDataRef.current = initial;
+      if (saved.updatedAt) setLastSavedAt(saved.updatedAt);
+    }
+    hydratedFromServerRef.current = true;
+    setDbState('connected');
+  };
+
+  const handleSyncNow = async (): Promise<void> => {
+    if (!adminTokenRef.current) return;
+    if (pendingQueueRef.current.length > 0) {
+      const ok = await flushSyncQueue();
+      if (!ok) throw new Error('Falha ao sincronizar fila pendente.');
+    }
+    await pullFromServer();
+  };
+
+  // Load full DB when admin logs in, then flush any queued offline ops
+  useEffect(() => {
+    if (!adminToken) {
+      hydratedFromServerRef.current = false;
+      return;
+    }
+    let active = true;
+    setDbState('loading');
+    pullFromServer(adminToken)
+      .then(async () => {
+        if (!active) return;
+        if (pendingQueueRef.current.length > 0) {
+          await flushSyncQueue(adminToken);
+        }
       })
       .catch(() => {
         if (!active) return;
@@ -334,10 +583,12 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adminToken]);
 
-  // Save changes to localStorage immediately and sync atomically to backend database
+  // Save changes locally immediately and emit minimal granular ops into offline queue
   useEffect(() => {
+    if (!adminToken) return;
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
     } catch {
@@ -345,29 +596,54 @@ export default function App() {
     }
 
     if (!hydratedFromServerRef.current) return;
+    if (skipNextSaveRef.current) {
+      skipNextSaveRef.current = false;
+      return;
+    }
+
+    const diffOps = computeSyncOps(lastSyncedDataRef.current, data);
+    if (diffOps.length === 0) return;
+
+    lastSyncedDataRef.current = data;
+    const mergedQueue = mergeSyncOps(pendingQueueRef.current, diffOps);
+    updatePendingQueue(mergedQueue);
 
     const timer = window.setTimeout(() => {
-      setDbState('saving');
-      fetch('/api/db', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ data }),
-      })
-        .then(async (res) => {
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          return (await res.json()) as { updatedAt?: string };
-        })
-        .then((saved) => {
-          setDbState('connected');
-          if (saved.updatedAt) setLastSavedAt(saved.updatedAt);
-        })
-        .catch(() => {
-          setDbState('offline');
-        });
-    }, 350);
+      void flushSyncQueue();
+    }, 300);
 
     return () => window.clearTimeout(timer);
-  }, [data]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, adminToken]);
+
+  // Auto-flush offline queue when connection returns & refresh every 30s when visible
+  useEffect(() => {
+    if (!adminToken) return;
+    const handleOnline = () => {
+      void flushSyncQueue().then(() => {
+        if (pendingQueueRef.current.length === 0) {
+          void pullFromServer().catch(() => undefined);
+        }
+      });
+    };
+    window.addEventListener('online', handleOnline);
+
+    const interval = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      if (!navigator.onLine) return;
+      if (pendingQueueRef.current.length > 0) {
+        void flushSyncQueue();
+      } else if (!flushingRef.current) {
+        void pullFromServer().catch(() => undefined);
+      }
+    }, 30000);
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.clearInterval(interval);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adminToken]);
 
   // In Cliente mode, automatically wear the selected customer's plan color!
   const portalCustomer =
@@ -802,20 +1078,73 @@ export default function App() {
   const handleCreateAppointment = (
     input: Omit<Appointment, 'id' | 'createdAt' | 'stampAwarded'>
   ) => {
+    const depositCheck = calcBookingDeposit(input.price, input.coveredByPlan);
+    if (
+      depositCheck.required &&
+      (!input.depositPaid || (input.depositAmount ?? 0) + 0.01 < depositCheck.depositAmount)
+    ) {
+      showToast(
+        'Pagamento de 50% obrigatório',
+        `Para agendar, confirme o pagamento de ${formatCurrencyBRL(depositCheck.depositAmount)}.`
+      );
+      return;
+    }
+
+    const nowISO = new Date().toISOString();
+    const apptId = makeId('ag');
+    const toleranceMin =
+      input.arrivalToleranceMinutes ?? BOOKING_ARRIVAL_TOLERANCE_MINUTES;
+    const deadlineTime =
+      input.arrivalDeadlineTime ?? addMinutesToTimeSlot(input.time, toleranceMin);
+    const hasPaidDeposit = depositCheck.required && Boolean(input.depositPaid);
+    const paidAmount = hasPaidDeposit
+      ? Number((input.depositAmount ?? depositCheck.depositAmount).toFixed(2))
+      : 0;
+
     const next: Appointment = {
       ...input,
-      id: makeId('ag'),
+      id: apptId,
+      depositRequired: depositCheck.required,
+      depositPercent: depositCheck.required ? depositCheck.percent : 0,
+      depositAmount: paidAmount,
+      remainingAmount: hasPaidDeposit
+        ? Number(Math.max(0, input.price - paidAmount).toFixed(2))
+        : 0,
+      depositPaid: hasPaidDeposit,
+      depositPaidAt: hasPaidDeposit ? nowISO : undefined,
+      arrivalToleranceMinutes: toleranceMin,
+      arrivalDeadlineTime: deadlineTime,
       stampAwarded: false,
-      createdAt: new Date().toISOString(),
+      createdAt: nowISO,
     };
+
+    const depositEntry: FinancialEntry | null = hasPaidDeposit
+      ? {
+          id: makeId('fin'),
+          type: 'receita',
+          description: `Sinal 50% — ${next.service} (${next.customerName})`,
+          category: 'Avulso & Extras',
+          amount: paidAmount,
+          date: next.date,
+          paymentMethod: next.depositPaymentMethod ?? 'PIX',
+          status: 'Pago',
+          referenceId: apptId,
+          notes: `Sinal antecipado do agendamento (${formatDateBR(next.date)} às ${next.time}). Tolerância ${toleranceMin} min (até ${deadlineTime}).`,
+          createdAt: nowISO,
+        }
+      : null;
+
     setData((prev) => ({
       ...prev,
       appointments: [next, ...prev.appointments],
+      financialEntries: depositEntry
+        ? [depositEntry, ...prev.financialEntries]
+        : prev.financialEntries,
     }));
     const rank = getPlanRankInfo(next.priorityPlanId, data.plans);
     showToast(
       'Agendamento salvo no banco',
-      `${next.customerName} (${rank.rankLabel}) agendado para ${next.time}.`
+      `${next.customerName} (${rank.rankLabel}) às ${next.time} · tolerância até ${deadlineTime}.`
     );
   };
 
@@ -851,7 +1180,22 @@ export default function App() {
       : input.notes;
     const nowISO = new Date().toISOString();
     const finalPrice = input.useBirthdayFreeWash ? 0 : input.price;
+    const depositCheck = calcBookingDeposit(finalPrice, input.coveredByPlan);
+    if (
+      depositCheck.required &&
+      (!input.depositPaid || (input.depositAmount ?? 0) + 0.01 < depositCheck.depositAmount)
+    ) {
+      showToast(
+        'Pagamento de 50% obrigatório',
+        `O agendamento não foi realizado. É necessário pagar ${formatCurrencyBRL(depositCheck.depositAmount)} (50%) para agendar.`
+      );
+      return;
+    }
     const hasPaidDeposit = Boolean(input.depositPaid && (input.depositAmount ?? 0) > 0);
+    const deadlineTime = addMinutesToTimeSlot(
+      input.time,
+      BOOKING_ARRIVAL_TOLERANCE_MINUTES
+    );
     const apptId = makeId('ag');
 
     const next: Appointment = {
@@ -871,13 +1215,15 @@ export default function App() {
       bookingSource: 'clube',
       priorityPlanId: c.planId,
       vipFastTrack: rank.rankOrder === 1,
-      depositRequired: input.depositRequired,
-      depositPercent: input.depositPercent,
-      depositAmount: input.depositAmount,
-      remainingAmount: input.remainingAmount,
-      depositPaid: input.depositPaid,
+      depositRequired: depositCheck.required,
+      depositPercent: depositCheck.required ? depositCheck.percent : 0,
+      depositAmount: hasPaidDeposit ? input.depositAmount : 0,
+      remainingAmount: hasPaidDeposit ? input.remainingAmount : 0,
+      depositPaid: hasPaidDeposit,
       depositPaymentMethod: input.depositPaymentMethod,
       depositPaidAt: hasPaidDeposit ? nowISO : undefined,
+      arrivalToleranceMinutes: BOOKING_ARRIVAL_TOLERANCE_MINUTES,
+      arrivalDeadlineTime: deadlineTime,
       managementConfirmed: false,
       managementWhatsappNotifiedAt: nowISO,
       notes: finalNotes,
@@ -969,10 +1315,25 @@ export default function App() {
   const handleBookMoto = (payload: MotoBookingPayload) => {
     const c = data.customers.find((item) => item.id === payload.customerId);
     if (!c) return;
+    const depositCheck = calcBookingDeposit(payload.price, false);
+    if (
+      depositCheck.required &&
+      (!payload.depositPaid || (payload.depositAmount ?? 0) + 0.01 < depositCheck.depositAmount)
+    ) {
+      showToast(
+        'Pagamento de 50% obrigatório',
+        `Para agendar a moto, confirme o sinal de ${formatCurrencyBRL(depositCheck.depositAmount)}.`
+      );
+      return;
+    }
     const nowISO = new Date().toISOString();
     const apptId = makeId('ag');
     const isClientBooking = Boolean(payload.fromCustomerPortal);
     const hasPaidDeposit = Boolean(payload.depositPaid && (payload.depositAmount ?? 0) > 0);
+    const deadlineTime = addMinutesToTimeSlot(
+      payload.time,
+      BOOKING_ARRIVAL_TOLERANCE_MINUTES
+    );
 
     const next: Appointment = {
       id: apptId,
@@ -989,13 +1350,15 @@ export default function App() {
       stampAwarded: false,
       bookingSource: isClientBooking ? 'clube' : 'balcao',
       priorityPlanId: c.planId,
-      depositRequired: payload.depositRequired,
-      depositPercent: payload.depositPercent,
-      depositAmount: payload.depositAmount,
-      remainingAmount: payload.remainingAmount,
-      depositPaid: payload.depositPaid,
+      depositRequired: depositCheck.required,
+      depositPercent: depositCheck.required ? depositCheck.percent : 0,
+      depositAmount: hasPaidDeposit ? payload.depositAmount : 0,
+      remainingAmount: hasPaidDeposit ? payload.remainingAmount : 0,
+      depositPaid: hasPaidDeposit,
       depositPaymentMethod: payload.depositPaymentMethod,
       depositPaidAt: hasPaidDeposit ? nowISO : undefined,
+      arrivalToleranceMinutes: BOOKING_ARRIVAL_TOLERANCE_MINUTES,
+      arrivalDeadlineTime: deadlineTime,
       managementConfirmed: !isClientBooking,
       managementWhatsappNotifiedAt: isClientBooking ? nowISO : undefined,
       notes: payload.notes,
@@ -1357,6 +1720,93 @@ export default function App() {
     }
   };
 
+  const handleMarkAppointmentNoShow = (appointmentId: string) => {
+    const appt = data.appointments.find((a) => a.id === appointmentId);
+    if (!appt || appt.noShowForfeited) return;
+    const customer = data.customers.find((c) => c.id === appt.customerId);
+    const nowISO = new Date().toISOString();
+    const hasDeposit = Boolean(appt.depositPaid && (appt.depositAmount ?? 0) > 0);
+    const retainedAmount = hasDeposit ? Number((appt.depositAmount ?? 0).toFixed(2)) : 0;
+    const existingFin = data.financialEntries.some((e) => e.referenceId === appt.id);
+    const retainedEntry: FinancialEntry | null =
+      hasDeposit && !existingFin
+        ? {
+            id: makeId('fin'),
+            type: 'receita',
+            description: `Sinal 50% retido (não compareceu) — ${appt.service} (${appt.customerName})`,
+            category: 'Avulso & Extras',
+            amount: retainedAmount,
+            date: appt.date,
+            paymentMethod: appt.depositPaymentMethod ?? 'PIX',
+            status: 'Pago',
+            referenceId: appt.id,
+            notes: `Cliente excedeu a tolerância de ${appt.arrivalToleranceMinutes ?? BOOKING_ARRIVAL_TOLERANCE_MINUTES} min após ${appt.time}. Vez perdida e sinal retido.`,
+            createdAt: nowISO,
+          }
+        : null;
+
+    const msg = buildNoShowForfeitedWhatsAppMessage({
+      shopName: data.proximityConfig.shopName,
+      customerFirstName: (customer?.name ?? appt.customerName).split(' ')[0],
+      vehicleLabel: appt.vehicleLabel,
+      plate: appt.plate,
+      service: appt.service,
+      dateBR: formatDateBR(appt.date),
+      time: appt.time,
+      depositForfeitedFormatted: hasDeposit ? formatCurrencyBRL(retainedAmount) : undefined,
+    });
+
+    const notif: NotificationLog | null = customer
+      ? {
+          id: makeId('not'),
+          customerId: customer.id,
+          customerName: customer.name,
+          phone: customer.phone,
+          type: 'agendamento',
+          title: 'Vez perdida (tolerância de 15 min encerrada)',
+          message: msg,
+          channel: 'App + WhatsApp',
+          status: 'Enviado',
+          readByCustomer: false,
+          createdAt: nowISO,
+        }
+      : null;
+
+    setData((prev) => ({
+      ...prev,
+      appointments: prev.appointments.map((a) =>
+        a.id === appointmentId
+          ? {
+              ...a,
+              status: 'Cancelado',
+              noShowForfeited: true,
+              depositForfeited: hasDeposit,
+              noShowAt: nowISO,
+            }
+          : a
+      ),
+      financialEntries: retainedEntry
+        ? [retainedEntry, ...prev.financialEntries]
+        : prev.financialEntries,
+      notifications: notif
+        ? [notif, ...prev.notifications].slice(0, 100)
+        : prev.notifications,
+    }));
+
+    showToast(
+      'Vez perdida registrada',
+      hasDeposit
+        ? `${appt.customerName} não chegou em 15 min. Horário liberado e sinal de ${formatCurrencyBRL(retainedAmount)} retido.`
+        : `${appt.customerName} não chegou em 15 min. Horário liberado.`,
+      customer
+        ? {
+            whatsappUrl: buildWhatsAppUrl(customer.phone, msg),
+            viewCustomerId: customer.id,
+          }
+        : undefined
+    );
+  };
+
   const handleDeleteAppointment = (id: string) => {
     setData((prev) => ({
       ...prev,
@@ -1426,6 +1876,9 @@ export default function App() {
     }
     if (activeQrCardCustomerId === id) {
       setActiveQrCardCustomerId(null);
+    }
+    if (activeReceiptModal?.customerId === id) {
+      setActiveReceiptModal(null);
     }
     showToast('Cliente removido', 'O cadastro foi excluído do banco de dados.');
   };
@@ -1706,6 +2159,287 @@ export default function App() {
     showToast('Configurações financeiras salvas', 'Metas, taxas e recebimentos atualizados.');
   };
 
+  const handleCreateUberGroup = (
+    draft: Omit<
+      UberPartnerGroup,
+      'id' | 'groupWashesCount' | 'leaderFreeWashesAvailable' | 'createdAt'
+    >
+  ) => {
+    const newGroup: UberPartnerGroup = {
+      ...draft,
+      id: makeId('ug'),
+      groupWashesCount: 0,
+      leaderFreeWashesAvailable: 0,
+      createdAt: new Date().toISOString(),
+    };
+    setData((prev) => ({
+      ...prev,
+      uberGroups: [newGroup, ...prev.uberGroups],
+    }));
+    showToast(
+      'Grupo parceiro cadastrado',
+      `${newGroup.groupName} (${newGroup.couponCode}) pronto para uso.`
+    );
+  };
+
+  const handleUpdateUberGroup = (
+    id: string,
+    patch: Partial<UberPartnerGroup>
+  ) => {
+    setData((prev) => ({
+      ...prev,
+      uberGroups: prev.uberGroups.map((g) =>
+        g.id === id ? { ...g, ...patch } : g
+      ),
+    }));
+    showToast('Parceria atualizada', 'Dados do grupo parceiro salvos.');
+  };
+
+  const handleDeleteUberGroup = (id: string) => {
+    setData((prev) => ({
+      ...prev,
+      uberGroups: prev.uberGroups.filter((g) => g.id !== id),
+    }));
+    showToast('Grupo removido', 'Parceria excluída da lista.');
+  };
+
+  const handleRecordUberGroupWash = (id: string) => {
+    const current = data.uberGroups.find((g) => g.id === id);
+    if (!current) return;
+    const target = Math.max(1, current.washesTargetForLeaderFree || 10);
+    const nextCount = (current.groupWashesCount || 0) + 1;
+    const unlockedFree = nextCount % target === 0;
+    setData((prev) => ({
+      ...prev,
+      uberGroups: prev.uberGroups.map((g) => {
+        if (g.id !== id) return g;
+        const gTarget = Math.max(1, g.washesTargetForLeaderFree || 10);
+        const updatedCount = (g.groupWashesCount || 0) + 1;
+        const earned = updatedCount % gTarget === 0 ? 1 : 0;
+        return {
+          ...g,
+          groupWashesCount: updatedCount,
+          leaderFreeWashesAvailable: (g.leaderFreeWashesAvailable || 0) + earned,
+        };
+      }),
+    }));
+    if (unlockedFree) {
+      showToast(
+        'Lavagem grátis desbloqueada!',
+        `${current.leaderName} (${current.groupName}) ganhou 1 lavagem grátis!`
+      );
+    } else {
+      showToast(
+        'Lavagem do grupo registrada',
+        `${current.groupName}: ${nextCount} lavagens no total.`
+      );
+    }
+  };
+
+  const handleRedeemUberLeaderFreeWash = (id: string) => {
+    const current = data.uberGroups.find((g) => g.id === id);
+    if (!current || (current.leaderFreeWashesAvailable || 0) <= 0) return;
+    setData((prev) => ({
+      ...prev,
+      uberGroups: prev.uberGroups.map((g) =>
+        g.id === id
+          ? {
+              ...g,
+              leaderFreeWashesAvailable: Math.max(
+                0,
+                (g.leaderFreeWashesAvailable || 0) - 1
+              ),
+            }
+          : g
+      ),
+    }));
+    showToast(
+      'Grátis do líder resgatada',
+      `1 cortesia abatida para ${current.leaderName} (${current.groupName}).`
+    );
+  };
+
+  const handleCreateInventoryItem = (input: Omit<InventoryItem, 'id' | 'updatedAt'>) => {
+    const now = new Date().toISOString();
+    const newItem: InventoryItem = {
+      ...input,
+      id: makeId('inv'),
+      updatedAt: now,
+    };
+    const initialMov: InventoryMovement | null =
+      input.quantity > 0
+        ? {
+            id: makeId('mov'),
+            itemId: newItem.id,
+            itemName: newItem.name,
+            type: 'entrada',
+            quantity: input.quantity,
+            previousQuantity: 0,
+            newQuantity: input.quantity,
+            unitCost: input.unitCost,
+            reason: 'Cadastro inicial no estoque',
+            createdAt: now,
+          }
+        : null;
+    setData((prev) => ({
+      ...prev,
+      inventoryItems: [newItem, ...prev.inventoryItems],
+      inventoryMovements: initialMov
+        ? [initialMov, ...prev.inventoryMovements].slice(0, 300)
+        : prev.inventoryMovements,
+    }));
+    showToast('Material cadastrado', `${newItem.name} adicionado ao estoque.`);
+  };
+
+  const handleUpdateInventoryItem = (id: string, patch: Partial<InventoryItem>) => {
+    const now = new Date().toISOString();
+    setData((prev) => ({
+      ...prev,
+      inventoryItems: prev.inventoryItems.map((it) =>
+        it.id === id ? { ...it, ...patch, updatedAt: now } : it
+      ),
+    }));
+    showToast('Material atualizado', 'Alterações salvas no estoque.');
+  };
+
+  const handleDeleteInventoryItem = (id: string) => {
+    setData((prev) => ({
+      ...prev,
+      inventoryItems: prev.inventoryItems.filter((it) => it.id !== id),
+    }));
+    showToast('Material removido', 'Item excluído da lista de estoque.');
+  };
+
+  const handleRegisterInventoryMovement = (input: {
+    itemId: string;
+    type: InventoryMovementType;
+    quantity: number;
+    unitCost?: number;
+    reason?: string;
+    recordInFinance?: boolean;
+  }) => {
+    const target = data.inventoryItems.find((it) => it.id === input.itemId);
+    if (!target) return;
+    const now = new Date().toISOString();
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+    const previousQuantity = target.quantity;
+    const newQuantity =
+      input.type === 'entrada'
+        ? round2(previousQuantity + input.quantity)
+        : input.type === 'saida'
+          ? round2(Math.max(0, previousQuantity - input.quantity))
+          : round2(Math.max(0, input.quantity));
+    const delta =
+      input.type === 'ajuste'
+        ? round2(newQuantity - previousQuantity)
+        : round2(input.quantity);
+    const effectiveCost =
+      input.type === 'entrada' && input.unitCost !== undefined
+        ? input.unitCost
+        : target.unitCost;
+
+    const movement: InventoryMovement = {
+      id: makeId('mov'),
+      itemId: target.id,
+      itemName: target.name,
+      type: input.type,
+      quantity: delta,
+      previousQuantity,
+      newQuantity,
+      unitCost: input.type === 'entrada' ? effectiveCost : undefined,
+      reason: input.reason,
+      createdAt: now,
+    };
+
+    const financeEntry: FinancialEntry | null =
+      input.type === 'entrada' && input.recordInFinance && effectiveCost > 0
+        ? {
+            id: makeId('fin'),
+            type: 'despesa',
+            description: `Compra de ${target.name} (${String(input.quantity).replace('.', ',')} ${target.unit})`,
+            category: 'Produto / Insumo',
+            amount: Number((input.quantity * effectiveCost).toFixed(2)),
+            date: formatTodayISO(),
+            paymentMethod: 'PIX',
+            status: 'Pago',
+            notes: input.reason || 'Lançado automaticamente pela aba Estoque.',
+            createdAt: now,
+          }
+        : null;
+
+    setData((prev) => ({
+      ...prev,
+      inventoryItems: prev.inventoryItems.map((it) =>
+        it.id === target.id
+          ? {
+              ...it,
+              quantity: newQuantity,
+              unitCost: input.type === 'entrada' ? effectiveCost : it.unitCost,
+              updatedAt: now,
+            }
+          : it
+      ),
+      inventoryMovements: [movement, ...prev.inventoryMovements].slice(0, 300),
+      financialEntries: financeEntry
+        ? [financeEntry, ...prev.financialEntries]
+        : prev.financialEntries,
+    }));
+
+    showToast(
+      input.type === 'entrada'
+        ? 'Entrada registrada'
+        : input.type === 'saida'
+          ? 'Saída registrada'
+          : 'Saldo ajustado',
+      financeEntry
+        ? `${target.name} atualizado e despesa lançada no Caixa.`
+        : `${target.name}: ${String(previousQuantity).replace('.', ',')} → ${String(newQuantity).replace('.', ',')} ${target.unit}.`
+    );
+  };
+
+  const handleApplyInventoryBalance = (
+    counts: Array<{ itemId: string; countedQuantity: number; reason?: string }>,
+    generalReason?: string
+  ) => {
+    if (counts.length === 0) return;
+    const now = new Date().toISOString();
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+    const countMap = new Map(counts.map((c) => [c.itemId, c]));
+
+    setData((prev) => {
+      const nextMovs: InventoryMovement[] = [];
+      const nextItems = prev.inventoryItems.map((it) => {
+        const match = countMap.get(it.id);
+        if (!match) return it;
+        const counted = round2(Math.max(0, match.countedQuantity));
+        const diff = round2(counted - it.quantity);
+        if (diff === 0) return it;
+        nextMovs.push({
+          id: makeId('mov'),
+          itemId: it.id,
+          itemName: it.name,
+          type: 'ajuste',
+          quantity: diff,
+          previousQuantity: it.quantity,
+          newQuantity: counted,
+          reason: match.reason || generalReason || 'Balanço de materiais',
+          createdAt: now,
+        });
+        return { ...it, quantity: counted, updatedAt: now };
+      });
+      return {
+        ...prev,
+        inventoryItems: nextItems,
+        inventoryMovements: [...nextMovs, ...prev.inventoryMovements].slice(0, 300),
+      };
+    });
+
+    showToast(
+      'Balanço concluído',
+      `${counts.length} material(is) conferido(s) e salvo(s) no histórico.`
+    );
+  };
+
   const handleImportReceiptToFinance = (receipt: ServiceReceipt) => {
     if (data.financialEntries.some((e) => e.referenceId === receipt.id)) {
       showToast('Recibo já lançado', `${receipt.receiptNumber} já consta no caixa.`);
@@ -1749,6 +2483,343 @@ export default function App() {
         minute: '2-digit',
       })
     : null;
+
+  const handleAdminLogout = async () => {
+    const token = adminTokenRef.current;
+    setAdminToken(null);
+    setBackupModalOpen(false);
+    setShareAppModalOpen(false);
+    await logoutAdminSession(token);
+  };
+
+  // Show loading screen briefly while checking auth mode
+  if (!authLoaded) {
+    return (
+      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center gap-3 text-white p-6">
+        <AnimatedOwlLogo size={54} tone="light" />
+        <p className="text-sm font-medium text-slate-300">Carregando Coruja Lava Jato...</p>
+      </div>
+    );
+  }
+
+  // Public /cliente link when NOT logged in as admin
+  if (appMode === 'cliente' && !adminToken) {
+    const fallbackSeed = createSeedData();
+    const pubPlans = publicPortalMeta?.plans?.length ? publicPortalMeta.plans : fallbackSeed.plans;
+    const pubExtra = publicPortalMeta?.extraServices?.length
+      ? publicPortalMeta.extraServices
+      : fallbackSeed.extraServices;
+    const pubPartners = publicPortalMeta?.partners ?? fallbackSeed.partners;
+    const pubProximity = publicPortalMeta?.proximityConfig ?? fallbackSeed.proximityConfig;
+    const pubLoyalty = publicPortalMeta?.loyaltySettings ?? fallbackSeed.loyaltySettings;
+    const pubFinancial = {
+      ...fallbackSeed.financialSettings,
+      ...(publicPortalMeta?.financialSettings ?? {}),
+    };
+
+    if (!publicSession) {
+      return (
+        <CustomerPortalAuthGate
+          shopName={pubProximity.shopName}
+          onVerified={(session) => setPublicSession(session)}
+          onGoToAdmin={() => navigateMode('adm')}
+        />
+      );
+    }
+
+    const pubCustomer = publicSession.customer;
+    const pubTheme = getScreenThemePalette(pubCustomer.planId ?? 'gestao', pubPlans);
+
+    const submitPublicBooking = async (booking: {
+      service: string;
+      price: number;
+      date: string;
+      time: string;
+      notes?: string;
+      bookingSource: string;
+      coveredByPlan?: boolean;
+      depositRequired?: boolean;
+      depositPercent?: number;
+      depositAmount?: number;
+      remainingAmount?: number;
+      depositPaid?: boolean;
+      depositPaymentMethod?: PaymentMethod;
+    }) => {
+      try {
+        const res = await fetch('/api/public/appointments', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            customerId: pubCustomer.id,
+            phone: publicSession.phone,
+            plate: publicSession.plate,
+            ...booking,
+          }),
+        });
+        const body = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          appointment?: Appointment;
+        };
+        if (!res.ok || !body.appointment) {
+          showToast('Não foi possível agendar', body.error ?? 'Tente novamente em instantes.');
+          return;
+        }
+        setPublicSession((prev) =>
+          prev
+            ? { ...prev, appointments: [body.appointment!, ...prev.appointments] }
+            : prev
+        );
+        showToast('Agendamento enviado!', `${booking.service} em ${formatDateBR(booking.date)} às ${booking.time}.`);
+      } catch {
+        showToast('Sem conexão', 'Verifique sua internet e tente novamente.');
+      }
+    };
+
+    return (
+      <div
+        className="min-h-screen text-slate-900 flex flex-col"
+        style={{ backgroundColor: pubTheme.canvasBg }}
+      >
+        <header
+          className="sticky top-0 z-20 min-h-[60px] pt-[env(safe-area-inset-top)] backdrop-blur-sm border-b px-4 sm:px-6 flex items-center justify-between gap-2"
+          style={{
+            backgroundColor: pubTheme.headerBg,
+            borderColor: pubTheme.headerBorder,
+          }}
+        >
+          <span className="inline-flex items-center gap-2 font-display text-sm sm:text-base font-semibold text-slate-900">
+            <AnimatedOwlLogo size={30} tone="dark" showSparkles={false} />
+            <span className="truncate">{pubProximity.shopName}</span>
+          </span>
+          <div className="flex items-center gap-2">
+            <PWAInstallButton variant="header" />
+            <button
+              type="button"
+              onClick={() => navigateMode('adm')}
+              className="min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              Área do Dono
+            </button>
+          </div>
+        </header>
+
+        <main className="flex-1 px-4 sm:px-6 py-5 max-w-6xl w-full mx-auto pb-[calc(3rem+env(safe-area-inset-bottom))]">
+          <CustomerPortalView
+            isPublicCustomerMode
+            publicAuth={{ phone: publicSession.phone, plate: publicSession.plate }}
+            onPublicLogout={() => setPublicSession(null)}
+            customers={[pubCustomer]}
+            selectedCustomerId={pubCustomer.id}
+            onSelectCustomer={() => undefined}
+            appointments={publicSession.appointments}
+            receipts={publicSession.receipts}
+            extraServices={pubExtra}
+            plans={pubPlans}
+            partners={pubPartners}
+            notifications={publicSession.notifications}
+            proximityConfig={pubProximity}
+            radarPositions={
+              publicSession.radarPosition
+                ? { [pubCustomer.id]: publicSession.radarPosition }
+                : {}
+            }
+            loyaltySettings={pubLoyalty}
+            financialSettings={pubFinancial}
+            onBookClubAppointment={(input) =>
+              void submitPublicBooking({
+                service: input.service,
+                price: input.price,
+                date: input.date,
+                time: input.time,
+                notes: input.notes,
+                bookingSource: 'clube',
+                coveredByPlan: input.coveredByPlan,
+                depositRequired: input.depositRequired,
+                depositPercent: input.depositPercent,
+                depositAmount: input.depositAmount,
+                remainingAmount: input.remainingAmount,
+                depositPaid: input.depositPaid,
+                depositPaymentMethod: input.depositPaymentMethod,
+              })
+            }
+            onBookMoto={(payload) =>
+              void submitPublicBooking({
+                service: payload.service.startsWith('Moto') ? payload.service : `Moto · ${payload.service}`,
+                price: payload.price,
+                date: payload.date,
+                time: payload.time,
+                notes: payload.notes,
+                bookingSource: 'clube',
+                coveredByPlan: payload.coveredByPlan,
+                depositRequired: payload.depositRequired,
+                depositPercent: payload.depositPercent,
+                depositAmount: payload.depositAmount,
+                remainingAmount: payload.remainingAmount,
+                depositPaid: payload.depositPaid,
+                depositPaymentMethod: payload.depositPaymentMethod,
+              })
+            }
+            onCreateWalkInOrder={(payload) =>
+              void submitPublicBooking({
+                service: payload.serviceSummaryName || 'Serviço avulso',
+                price: payload.totalPrice,
+                date: formatTodayISO(),
+                time: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
+                notes: payload.notes,
+                bookingSource: 'balcao',
+                depositRequired: payload.depositRequired,
+                depositPercent: payload.depositPercent,
+                depositAmount: payload.depositAmount,
+                remainingAmount: payload.remainingAmount,
+                depositPaid: payload.depositPaid,
+                depositPaymentMethod: payload.depositPaymentMethod,
+              })
+            }
+            onOpenReceipt={(appointmentId) => {
+              const found = publicSession.receipts.find((r) => r.appointmentId === appointmentId);
+              if (found) setActiveReceiptModal(found);
+            }}
+            onOpenQrCard={() => setActiveQrCardCustomerId(pubCustomer.id)}
+            onMarkNotificationRead={(notifId) => {
+              setPublicSession((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      notifications: prev.notifications.map((n) =>
+                        n.id === notifId ? { ...n, readByCustomer: true } : n
+                      ),
+                    }
+                  : prev
+              );
+              void fetch('/api/public/notifications/read', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  customerId: pubCustomer.id,
+                  phone: publicSession.phone,
+                  plate: publicSession.plate,
+                  notificationId: notifId,
+                }),
+              }).catch(() => undefined);
+            }}
+            onMarkAllNotificationsRead={() => {
+              setPublicSession((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      notifications: prev.notifications.map((n) => ({
+                        ...n,
+                        readByCustomer: true,
+                      })),
+                    }
+                  : prev
+              );
+              void fetch('/api/public/notifications/read', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  customerId: pubCustomer.id,
+                  phone: publicSession.phone,
+                  plate: publicSession.plate,
+                }),
+              }).catch(() => undefined);
+            }}
+            onMoveCustomerOnRadar={(_cid, dxMeters, dyMeters) => {
+              void fetch('/api/public/customer-location', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  customerId: pubCustomer.id,
+                  phone: publicSession.phone,
+                  plate: publicSession.plate,
+                  dxMeters,
+                  dyMeters,
+                }),
+              })
+                .then(async (r) => (r.ok ? r.json() : null))
+                .then((resData: { radarPosition?: AppData['radarPositions'][string] } | null) => {
+                  if (resData?.radarPosition) {
+                    setPublicSession((prev) =>
+                      prev ? { ...prev, radarPosition: resData.radarPosition! } : prev
+                    );
+                  }
+                })
+                .catch(() => undefined);
+            }}
+            onUpgradePlan={() => {
+              showToast('Solicitação de plano', 'Fale com o lava jato pelo WhatsApp para ativar ou trocar seu plano.');
+            }}
+            onRedeemPartnerCoupon={() => {
+              showToast('Cupom copiado', 'Apresente este cupom no parceiro junto com seu cartão fidelidade.');
+            }}
+          />
+        </main>
+
+        <OfflineIndicator />
+
+        {toast && (
+          <div
+            className="fixed bottom-6 right-4 z-50 w-[calc(100vw-2rem)] max-w-sm bg-slate-950 text-white rounded-xl border border-slate-800 shadow-xl p-4"
+            role="status"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <p className="text-sm font-semibold">{toast.title}</p>
+                <p className="text-xs text-slate-300 mt-1">{toast.message}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setToast(null)}
+                className="p-1 text-slate-400 hover:text-white cursor-pointer"
+                aria-label="Fechar aviso"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {activeReceiptModal && (
+          <ReceiptModal
+            key={activeReceiptModal.id}
+            receipt={activeReceiptModal}
+            canEdit={false}
+            onClose={() => setActiveReceiptModal(null)}
+            onSave={() => undefined}
+          />
+        )}
+
+        {activeQrCardCustomerId && (
+          <PrintableLoyaltyCardModal
+            customer={pubCustomer}
+            loyaltySettings={pubLoyalty}
+            proximityConfig={pubProximity}
+            canStamp={false}
+            onClose={() => setActiveQrCardCustomerId(null)}
+            onAddStamp={() => undefined}
+            onRedeemReward={() => undefined}
+          />
+        )}
+      </div>
+    );
+  }
+
+  // Protected Admin Area login / first-run setup gate
+  if (!adminToken) {
+    return (
+      <AdminAuthGate
+        configured={authConfigured}
+        mode={authMode}
+        onAuthenticated={(token, mode) => {
+          setAdminToken(token);
+          setAuthConfigured(true);
+          setAuthMode(mode);
+          navigateMode('adm');
+        }}
+        onGoToCustomerPortal={() => navigateMode('cliente')}
+      />
+    );
+  }
 
   return (
     <div
@@ -1805,34 +2876,66 @@ export default function App() {
             })}
           </nav>
 
-          {/* Database Status & Backup Export */}
+          {/* Database Status, Sync Queue & Backup/Security */}
           <div
             className="px-5 py-4 border-t text-xs space-y-2"
             style={{ borderColor: themePalette.sidebarBorder }}
           >
-            <div className="flex items-center gap-2 text-white/90 font-medium">
-              <Database className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">
-                {dbState === 'saving'
-                  ? 'Salvando no banco...'
-                  : dbState === 'connected'
-                    ? `Banco salvo${savedTimeLabel ? ` (${savedTimeLabel})` : ''}`
-                    : dbState === 'loading'
-                      ? 'Conectando banco...'
-                      : 'Modo local (cache)'}
+            <div className="flex items-center justify-between gap-2 text-white/90 font-medium">
+              <span className="inline-flex items-center gap-2 min-w-0">
+                <Database className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
+                  {pendingOpsCount > 0
+                    ? `${pendingOpsCount} pendente(s)`
+                    : dbState === 'saving'
+                      ? 'Sincronizando...'
+                      : dbState === 'connected'
+                        ? `Sincronizado${savedTimeLabel ? ` (${savedTimeLabel})` : ''}`
+                        : dbState === 'loading'
+                          ? 'Conectando...'
+                          : 'Modo offline'}
+                </span>
               </span>
+              <button
+                type="button"
+                onClick={() => void handleSyncNow().catch(() => undefined)}
+                title="Atualizar agora"
+                className="p-1 rounded-md text-white/75 hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${dbState === 'saving' ? 'animate-spin' : ''}`} />
+              </button>
             </div>
             <p className="opacity-75 tabular-nums">
               {data.customers.length} clientes · {data.appointments.length} agendamentos
             </p>
-            <a
-              href="/api/export"
-              download
-              className="inline-flex items-center gap-1.5 text-[11px] font-medium text-white/85 hover:text-white hover:underline pt-0.5"
-            >
-              <Download className="w-3 h-3" />
-              Baixar backup JSON
-            </a>
+            <div className="flex flex-col gap-1.5 pt-0.5">
+              <button
+                type="button"
+                onClick={() => setShareAppModalOpen(true)}
+                className="w-full inline-flex items-center justify-center gap-1.5 min-h-[34px] px-2.5 rounded-lg bg-white/15 hover:bg-white/25 text-[11px] font-semibold text-white cursor-pointer transition-colors"
+              >
+                <Smartphone className="w-3.5 h-3.5" />
+                Enviar App p/ Celulares
+              </button>
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => setBackupModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 text-[11px] font-medium text-white/85 hover:text-white hover:underline cursor-pointer"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  Backup e Senha
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleAdminLogout()}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-white/70 hover:text-rose-200 cursor-pointer"
+                >
+                  <LogOut className="w-3 h-3" />
+                  Sair
+                </button>
+              </div>
+            </div>
           </div>
         </aside>
       )}
@@ -1880,7 +2983,7 @@ export default function App() {
                 type="button"
                 role="tab"
                 aria-selected={appMode === 'adm'}
-                onClick={() => setAppMode('adm')}
+                onClick={() => navigateMode('adm')}
                 className={`inline-flex items-center justify-center gap-1 min-h-[38px] sm:min-h-[34px] px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   appMode === 'adm'
                     ? 'bg-slate-900 text-white shadow-xs'
@@ -1894,7 +2997,7 @@ export default function App() {
                 type="button"
                 role="tab"
                 aria-selected={appMode === 'cliente'}
-                onClick={() => setAppMode('cliente')}
+                onClick={() => navigateMode('cliente')}
                 className={`inline-flex items-center justify-center gap-1 min-h-[38px] sm:min-h-[34px] px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   appMode === 'cliente'
                     ? 'bg-white text-slate-900 shadow-xs'
@@ -1906,6 +3009,38 @@ export default function App() {
                 {unreadCustomerAlertsTotal > 0 ? ` (${unreadCustomerAlertsTotal})` : ''}
               </button>
             </div>
+
+            {appMode === 'adm' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShareAppModalOpen(true)}
+                  aria-label="Enviar App para celulares"
+                  title="Enviar App para celulares (QR Code e WhatsApp)"
+                  className="inline-flex items-center justify-center min-h-[38px] min-w-[38px] px-2 rounded-lg border border-sky-200 bg-sky-50 text-sky-800 hover:bg-sky-100 cursor-pointer lg:hidden"
+                >
+                  <Smartphone className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBackupModalOpen(true)}
+                  aria-label="Backup e Segurança"
+                  title={
+                    pendingOpsCount > 0
+                      ? `${pendingOpsCount} alteração(ões) pendente(s)`
+                      : 'Backup, link do cliente e senha'
+                  }
+                  className="relative inline-flex items-center justify-center min-h-[38px] min-w-[38px] px-2 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer lg:hidden"
+                >
+                <ShieldCheck className="w-4 h-4" />
+                {pendingOpsCount > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-white text-[10px] font-bold flex items-center justify-center">
+                    {pendingOpsCount}
+                  </span>
+                )}
+              </button>
+              </>
+            )}
 
             {appMode === 'adm' && (
               <button
@@ -2019,6 +3154,10 @@ export default function App() {
                   onSendBirthdayGift={handleSendBirthdayGift}
                   onLogWhatsApp={logWhatsApp}
                   insideRadiusCount={insideRadiusCount}
+                  lowStockCount={
+                    data.inventoryItems.filter((it) => it.quantity <= it.minQuantity).length
+                  }
+                  onOpenBackupSecurity={() => setBackupModalOpen(true)}
                 />
               )}
 
@@ -2030,6 +3169,7 @@ export default function App() {
                   plans={data.plans}
                   proximityConfig={data.proximityConfig}
                   loyaltySettings={data.loyaltySettings}
+                  financialSettings={data.financialSettings}
                   themePalette={themePalette}
                   isCreateModalOpen={createApptModalOpen}
                   onOpenCreateModal={() => setCreateApptModalOpen(true)}
@@ -2038,6 +3178,7 @@ export default function App() {
                   onUpdateAppointment={handleUpdateAppointment}
                   onUpdateStatus={handleUpdateAppointmentStatus}
                   onConfirmAppointment={handleConfirmAppointment}
+                  onMarkNoShow={handleMarkAppointmentNoShow}
                   onNotifyCarReady={handleNotifyCarReady}
                   onOpenReceipt={handleOpenOrCreateReceipt}
                   onDeleteAppointment={handleDeleteAppointment}
@@ -2084,11 +3225,17 @@ export default function App() {
                   proximityConfig={data.proximityConfig}
                   financialSettings={data.financialSettings}
                   themePalette={themePalette}
+                  uberGroups={data.uberGroups}
                   onCreateWalkInOrder={handleCreateWalkInOrder}
                   onOpenReceipt={handleOpenOrCreateReceipt}
                   onOpenScanner={() => setScannerModalOpen(true)}
                   onOpenQrCard={(customerId) => setActiveQrCardCustomerId(customerId)}
                   onOpenCategories={() => setActiveSection('categorias')}
+                  onCreateUberGroup={handleCreateUberGroup}
+                  onUpdateUberGroup={handleUpdateUberGroup}
+                  onDeleteUberGroup={handleDeleteUberGroup}
+                  onRecordUberGroupWash={handleRecordUberGroupWash}
+                  onRedeemUberLeaderFreeWash={handleRedeemUberLeaderFreeWash}
                 />
               )}
 
@@ -2176,6 +3323,19 @@ export default function App() {
                     })
                   }
                   onImportReceipt={handleImportReceiptToFinance}
+                />
+              )}
+
+              {activeSection === 'estoque' && (
+                <InventoryView
+                  items={data.inventoryItems}
+                  movements={data.inventoryMovements}
+                  themePalette={themePalette}
+                  onCreateItem={handleCreateInventoryItem}
+                  onUpdateItem={handleUpdateInventoryItem}
+                  onDeleteItem={handleDeleteInventoryItem}
+                  onRegisterMovement={handleRegisterInventoryMovement}
+                  onApplyBalance={handleApplyInventoryBalance}
                 />
               )}
 
@@ -2356,6 +3516,43 @@ export default function App() {
           }}
         />
       )}
+
+      {/* Backup, Client Portal Link, Sync & Owner Password Modal */}
+      <BackupSecurityModal
+        open={backupModalOpen}
+        onClose={() => setBackupModalOpen(false)}
+        adminToken={adminToken}
+        authMode={authMode}
+        customersCount={data.customers.length}
+        appointmentsCount={data.appointments.length}
+        receiptsCount={data.receipts.length}
+        financialCount={data.financialEntries.length}
+        pendingOpsCount={pendingOpsCount}
+        lastSavedAt={lastSavedAt}
+        onSyncNow={handleSyncNow}
+        onRestored={(rawData, updatedAt, counts) => {
+          const hydrated = hydrateAppData(rawData as Partial<AppData>);
+          updatePendingQueue([]);
+          lastSyncedDataRef.current = hydrated;
+          skipNextSaveRef.current = true;
+          setData(hydrated);
+          setLastSavedAt(updatedAt);
+          showToast(
+            'Backup restaurado',
+            `${counts.customers} clientes e ${counts.appointments} agendamentos recuperados.`
+          );
+        }}
+        onLogout={() => void handleAdminLogout()}
+        onOpenShareApp={() => setShareAppModalOpen(true)}
+      />
+
+      {/* Share App / Counter QR Code / WhatsApp Invite Modal */}
+      <ShareAppModal
+        open={shareAppModalOpen}
+        onClose={() => setShareAppModalOpen(false)}
+        proximityConfig={data.proximityConfig}
+        customers={data.customers}
+      />
     </div>
   );
 }

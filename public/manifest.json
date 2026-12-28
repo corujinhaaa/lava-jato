@@ -31,5 +31,21 @@
       "type": "image/png",
       "purpose": "maskable"
     }
+  ],
+  "shortcuts": [
+    {
+      "name": "Portal do Cliente",
+      "short_name": "Cliente",
+      "description": "Abrir fila da rampa e área do cliente",
+      "url": "/cliente",
+      "icons": [{ "src": "/pwa-192x192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Painel do Dono",
+      "short_name": "Gestão",
+      "description": "Abrir painel administrativo",
+      "url": "/admin",
+      "icons": [{ "src": "/pwa-192x192.png", "sizes": "192x192" }]
+    }
   ]
 }

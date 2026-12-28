@@ -3,8 +3,11 @@ import type {
   ExtraService,
   FinancialEntry,
   FinancialSettings,
+  InventoryItem,
+  InventoryMovement,
   ServiceOption,
   ServiceReceiptItem,
+  UberPartnerGroup,
 } from '../types/lavajato';
 import heroStudioImg from '../assets/images/hero_lavajato_studio_1798321934664.jpg';
 import heroFoamWashImg from '../assets/images/hero_foam_wash_1798326071394.jpg';
@@ -910,6 +913,9 @@ export function createSeedData(): AppData {
     extraServices: DEFAULT_EXTRA_SERVICES,
     financialSettings: DEFAULT_FINANCIAL_SETTINGS,
     financialEntries: createSeedFinancialEntries(today),
+    inventoryItems: createSeedInventoryItems(),
+    inventoryMovements: createSeedInventoryMovements(),
+    uberGroups: createSeedUberGroups(),
   };
 }
 
@@ -1067,3 +1073,182 @@ function createSeedFinancialEntries(todayISO: string): FinancialEntry[] {
     },
   ];
 }
+
+export function createSeedInventoryItems(): InventoryItem[] {
+  const now = new Date().toISOString();
+  return [
+    {
+      id: 'inv-shampoo',
+      name: 'Shampoo Neutro Concentrado',
+      category: 'Shampoos & Químicos',
+      unit: 'L',
+      quantity: 12.5,
+      minQuantity: 5,
+      unitCost: 22.9,
+      supplier: 'Distribuidora Auto Brilho',
+      notes: 'Diluição 1:100 para lavagem simples e completa.',
+      updatedAt: now,
+    },
+    {
+      id: 'inv-cera',
+      name: 'Cera Líquida de Carnaúba',
+      category: 'Ceras & Proteção',
+      unit: 'L',
+      quantity: 2.0,
+      minQuantity: 3,
+      unitCost: 48.0,
+      supplier: 'Distribuidora Auto Brilho',
+      notes: 'Estoque baixo — lembrar de repor esta semana.',
+      updatedAt: now,
+    },
+    {
+      id: 'inv-pretinho',
+      name: 'Selante / Pretinho para Pneus',
+      category: 'Pneus & Plásticos',
+      unit: 'L',
+      quantity: 6.5,
+      minQuantity: 3,
+      unitCost: 29.5,
+      supplier: 'Química Sul',
+      updatedAt: now,
+    },
+    {
+      id: 'inv-desengraxante',
+      name: 'Desengraxante Alcalino (Motor e Caixas)',
+      category: 'Shampoos & Químicos',
+      unit: 'L',
+      quantity: 8.0,
+      minQuantity: 4,
+      unitCost: 19.0,
+      supplier: 'Química Sul',
+      updatedAt: now,
+    },
+    {
+      id: 'inv-microfibra',
+      name: 'Flanelas de Microfibra 40x40',
+      category: 'Panos & Microfibra',
+      unit: 'un',
+      quantity: 24,
+      minQuantity: 12,
+      unitCost: 7.5,
+      supplier: 'Atacado Limpeza Express',
+      updatedAt: now,
+    },
+    {
+      id: 'inv-aroma',
+      name: 'Neutralizador & Aroma Automotivo',
+      category: 'Pneus & Plásticos',
+      unit: 'un',
+      quantity: 0,
+      minQuantity: 5,
+      unitCost: 14.0,
+      supplier: 'Atacado Limpeza Express',
+      notes: 'Zerado — comprar na próxima reposição.',
+      updatedAt: now,
+    },
+    {
+      id: 'inv-luva',
+      name: 'Luvas Nitrílicas (Caixa c/ 100)',
+      category: 'Equipamentos & EPI',
+      unit: 'pct',
+      quantity: 3,
+      minQuantity: 2,
+      unitCost: 34.0,
+      supplier: 'Casa do EPI',
+      updatedAt: now,
+    },
+  ];
+}
+
+export function createSeedInventoryMovements(): InventoryMovement[] {
+  const daysAgo = (d: number) => new Date(Date.now() - 1000 * 60 * 60 * 24 * d).toISOString();
+  return [
+    {
+      id: 'mov-1',
+      itemId: 'inv-shampoo',
+      itemName: 'Shampoo Neutro Concentrado',
+      type: 'entrada',
+      quantity: 10,
+      previousQuantity: 2.5,
+      newQuantity: 12.5,
+      unitCost: 22.9,
+      reason: 'Compra mensal fornecedor (exemplo)',
+      createdAt: daysAgo(4),
+    },
+    {
+      id: 'mov-2',
+      itemId: 'inv-cera',
+      itemName: 'Cera Líquida de Carnaúba',
+      type: 'saida',
+      quantity: 1.5,
+      previousQuantity: 3.5,
+      newQuantity: 2.0,
+      reason: 'Uso nas lavagens completas do fim de semana',
+      createdAt: daysAgo(2),
+    },
+    {
+      id: 'mov-3',
+      itemId: 'inv-microfibra',
+      itemName: 'Flanelas de Microfibra 40x40',
+      type: 'ajuste',
+      quantity: -2,
+      previousQuantity: 26,
+      newQuantity: 24,
+      reason: 'Balanço rápido — 2 panos descartados',
+      createdAt: daysAgo(1),
+    },
+  ];
+}
+
+export function createSeedUberGroups(): UberPartnerGroup[] {
+  const daysAgo = (d: number) => new Date(Date.now() - 1000 * 60 * 60 * 24 * d).toISOString();
+  return [
+    {
+      id: 'ug-exemplo-1',
+      groupName: 'Uber & 99 Região (Exemplo)',
+      leaderName: 'Marcos Silva (Admin)',
+      leaderPhone: '(81) 99999-0001',
+      estimatedMembers: 120,
+      couponCode: 'CORUJA-VIP',
+      discountType: 'fixed',
+      discountValue: 5,
+      perks: [
+        'Fila rápida (prioridade no box)',
+        'Pretinho e aroma suave grátis',
+        'Água gelada e café enquanto espera',
+      ],
+      leaderPerks: '1 lavagem completa grátis a cada 10 carros do grupo + R$ 2,00 por carro',
+      washesTargetForLeaderFree: 10,
+      leaderCommissionPerWash: 2,
+      groupWashesCount: 7,
+      leaderFreeWashesAvailable: 0,
+      active: true,
+      notes: 'Exemplo de parceria para você editar ou apagar quando fechar com os grupos reais.',
+      createdAt: daysAgo(12),
+    },
+    {
+      id: 'ug-exemplo-2',
+      groupName: 'Motoristas Madrugada (Exemplo)',
+      leaderName: 'Diego Costa (Admin)',
+      leaderPhone: '(81) 98888-0002',
+      estimatedMembers: 65,
+      couponCode: 'MADRUGADA10',
+      discountType: 'percent',
+      discountValue: 10,
+      perks: [
+        'Horário especial para troca de turno',
+        'Fila rápida (prioridade no box)',
+      ],
+      leaderPerks: '1 lavagem grátis a cada 8 carros trazidos pelo grupo',
+      washesTargetForLeaderFree: 8,
+      leaderCommissionPerWash: 0,
+      groupWashesCount: 8,
+      leaderFreeWashesAvailable: 1,
+      active: true,
+      notes: 'Exemplo de grupo com 1 lavagem grátis já liberada para o administrador!',
+      createdAt: daysAgo(6),
+    },
+  ];
+}
+
+

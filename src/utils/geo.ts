@@ -58,8 +58,11 @@ export function vectorDistanceMeters(dxMeters: number, dyMeters: number): number
 }
 
 export function normalizeBrazilianPhone(raw: string): string {
-  const digits = raw.replace(/\D/g, '');
+  let digits = raw.replace(/\D/g, '');
   if (!digits) return '';
+  if (digits.startsWith('0') && (digits.length === 11 || digits.length === 12)) {
+    digits = digits.slice(1);
+  }
   if (digits.startsWith('55') && digits.length >= 12) return digits;
   return `55${digits}`;
 }
@@ -88,9 +91,17 @@ export function formatTodayISO(): string {
 
 export function formatDateBR(dateISO: string): string {
   if (!dateISO) return '';
-  const parts = dateISO.split('-');
+  const dateOnly = dateISO.trim().split('T')[0];
+  if (dateOnly.includes('/')) {
+    const slashParts = dateOnly.split('/');
+    if (slashParts.length === 3) {
+      return `${slashParts[0].padStart(2, '0')}/${slashParts[1].padStart(2, '0')}/${slashParts[2]}`;
+    }
+    return dateOnly;
+  }
+  const parts = dateOnly.split('-');
   if (parts.length !== 3) return dateISO;
-  return `${parts[2]}/${parts[1]}/${parts[0]}`;
+  return `${parts[2].padStart(2, '0')}/${parts[1].padStart(2, '0')}/${parts[0]}`;
 }
 
 export function formatDateTimeBR(isoString: string): string {
@@ -174,7 +185,9 @@ export function isCooldownActive(
   cooldownMinutes: number
 ): boolean {
   if (!lastAlertAt) return false;
-  const elapsedMs = Date.now() - new Date(lastAlertAt).getTime();
+  const lastMs = new Date(lastAlertAt).getTime();
+  if (Number.isNaN(lastMs)) return false;
+  const elapsedMs = Date.now() - lastMs;
   return elapsedMs < cooldownMinutes * 60 * 1000;
 }
 
@@ -230,7 +243,8 @@ export function findCustomerByScannedCode(
       (c) =>
         getLoyaltyCardCode(c).toUpperCase() === upper ||
         c.id.toUpperCase() === upper ||
-        c.plate.replace(/[^A-Z0-9]/gi, '').toUpperCase() === normalizedQuery
+        (normalizedQuery.length > 0 &&
+          c.plate.replace(/[^A-Z0-9]/gi, '').toUpperCase() === normalizedQuery)
     ) ?? null
   );
 }
@@ -243,51 +257,67 @@ export interface BirthdayStatusInfo {
   dayMonthLabel: string;
 }
 
-/** Local-timezone safe birthday check (never shifts date via UTC parsing) */
+/** Local-timezone safe birthday check (supports YYYY-MM-DD, ISO timestamps, and DD/MM/YYYY; leap-year & DST safe) */
 export function getBirthdayStatus(birthDate?: string): BirthdayStatusInfo {
-  if (!birthDate) {
-    return {
-      hasBirthDate: false,
-      isToday: false,
-      isThisMonth: false,
-      daysUntil: null,
-      dayMonthLabel: '',
-    };
-  }
-  const parts = birthDate.split('-').map(Number);
-  if (parts.length !== 3 || !parts[1] || !parts[2]) {
-    return {
-      hasBirthDate: false,
-      isToday: false,
-      isThisMonth: false,
-      daysUntil: null,
-      dayMonthLabel: '',
-    };
+  const empty: BirthdayStatusInfo = {
+    hasBirthDate: false,
+    isToday: false,
+    isThisMonth: false,
+    daysUntil: null,
+    dayMonthLabel: '',
+  };
+  if (!birthDate?.trim()) return empty;
+
+  const dateOnly = birthDate.trim().split('T')[0];
+  let month = 0;
+  let day = 0;
+  if (dateOnly.includes('-')) {
+    const parts = dateOnly.split('-').map(Number);
+    if (parts.length !== 3) return empty;
+    month = parts[1];
+    day = parts[2];
+  } else if (dateOnly.includes('/')) {
+    const parts = dateOnly.split('/').map(Number);
+    if (parts.length < 2) return empty;
+    day = parts[0];
+    month = parts[1];
+  } else {
+    return empty;
   }
 
-  const month = parts[1];
-  const day = parts[2];
+  if (
+    !Number.isInteger(month) ||
+    !Number.isInteger(day) ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31
+  ) {
+    return empty;
+  }
+
   const now = new Date();
-  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const currentYear = now.getFullYear();
   const currentMonth = now.getMonth() + 1;
   const currentDay = now.getDate();
 
-  const isToday = month === currentMonth && day === currentDay;
-  const isThisMonth = month === currentMonth;
+  const makeSafeUtc = (year: number, m: number, d: number) => {
+    const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+    const safeDay = m === 2 && d === 29 && !isLeap ? 28 : d;
+    return Date.UTC(year, m - 1, safeDay);
+  };
 
-  let nextBirthday = new Date(currentYear, month - 1, day);
-  if (nextBirthday.getTime() < todayStart.getTime()) {
-    nextBirthday = new Date(currentYear + 1, month - 1, day);
+  const todayUtc = Date.UTC(currentYear, currentMonth - 1, currentDay);
+  let nextBirthdayUtc = makeSafeUtc(currentYear, month, day);
+  if (nextBirthdayUtc < todayUtc) {
+    nextBirthdayUtc = makeSafeUtc(currentYear + 1, month, day);
   }
-  const diffDays = Math.round(
-    (nextBirthday.getTime() - todayStart.getTime()) / (1000 * 60 * 60 * 24)
-  );
+  const diffDays = Math.floor((nextBirthdayUtc - todayUtc) / 86400000);
 
   return {
     hasBirthDate: true,
-    isToday,
-    isThisMonth,
+    isToday: diffDays === 0,
+    isThisMonth: month === currentMonth,
     daysUntil: diffDays,
     dayMonthLabel: `${String(day).padStart(2, '0')}/${String(month).padStart(2, '0')}`,
   };

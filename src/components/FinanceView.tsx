@@ -139,6 +139,17 @@ function calcPaymentFee(
   return 0;
 }
 
+function parseBRLAmount(raw: string): number {
+  const cleaned = raw.trim().replace(/\s+/g, '');
+  if (!cleaned) return NaN;
+  // If comma is present, treat dots as thousand separators and comma as decimal separator.
+  if (cleaned.includes(',')) {
+    const normalized = cleaned.replace(/\./g, '').replace(',', '.');
+    return /^\d+(\.\d+)?$/.test(normalized) ? Number(normalized) : NaN;
+  }
+  return /^\d+(\.\d+)?$/.test(cleaned) ? Number(cleaned) : NaN;
+}
+
 export function FinanceView({
   entries,
   settings,
@@ -181,6 +192,7 @@ export function FinanceView({
   );
   const [status, setStatus] = useState<FinancialEntryStatus>('Pago');
   const [notes, setNotes] = useState('');
+  const [entryError, setEntryError] = useState<string | null>(null);
 
   // Settings form state
   const [draft, setDraft] = useState<FinancialSettings>(settings);
@@ -451,6 +463,7 @@ export function FinanceView({
     setPaymentMethod(presetType === 'receita' ? settings.defaultPaymentMethod : 'PIX');
     setStatus('Pago');
     setNotes('');
+    setEntryError(null);
     setModalOpen(true);
   };
 
@@ -459,22 +472,36 @@ export function FinanceView({
     setEntryType(entry.type);
     setCategory(entry.category);
     setDescription(entry.description);
-    setAmount(String(entry.amount));
+    setAmount(entry.amount.toFixed(2).replace('.', ','));
     setDate(entry.date);
     setPaymentMethod(entry.paymentMethod);
     setStatus(entry.status);
     setNotes(entry.notes ?? '');
+    setEntryError(null);
     setModalOpen(true);
   };
 
   const handleSubmitEntry = (e: React.FormEvent) => {
     e.preventDefault();
-    const numericAmount = Number(amount.replace(',', '.'));
-    if (!description.trim() || !Number.isFinite(numericAmount) || numericAmount <= 0) return;
+    setEntryError(null);
+    const trimmedDescription = description.trim();
+    if (!trimmedDescription) {
+      setEntryError('Informe a descrição do lançamento.');
+      return;
+    }
+    const numericAmount = parseBRLAmount(amount);
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+      setEntryError('Informe um valor válido maior que zero (ex.: 45,00 ou 1.250,50).');
+      return;
+    }
+    if (!date) {
+      setEntryError('Selecione a data do lançamento.');
+      return;
+    }
 
     const payload = {
       type: entryType,
-      description: description.trim(),
+      description: trimmedDescription,
       category,
       amount: Number(numericAmount.toFixed(2)),
       date,
@@ -490,6 +517,7 @@ export function FinanceView({
     }
     setModalOpen(false);
     setEditingId(null);
+    setEntryError(null);
   };
 
   const handleSaveSettings = (e: React.FormEvent) => {
@@ -1790,12 +1818,14 @@ export function FinanceView({
                 <label className="block">
                   <span className="block text-xs font-medium text-slate-700 mb-1">Valor (R$)</span>
                   <input
-                    type="number"
+                    type="text"
+                    inputMode="decimal"
                     required
-                    min={0.01}
-                    step="0.01"
                     value={amount}
-                    onChange={(e) => setAmount(e.target.value)}
+                    onChange={(e) => {
+                      setAmount(e.target.value);
+                      if (entryError) setEntryError(null);
+                    }}
                     placeholder="0,00"
                     className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg font-mono tabular-nums"
                   />
@@ -1850,6 +1880,15 @@ export function FinanceView({
                   className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg resize-none"
                 />
               </label>
+
+              {entryError && (
+                <div
+                  role="alert"
+                  className="px-3.5 py-2.5 rounded-lg bg-rose-50 border border-rose-200 text-xs font-medium text-rose-700"
+                >
+                  {entryError}
+                </div>
+              )}
 
               <div className="flex items-center justify-end gap-3 pt-2">
                 <button

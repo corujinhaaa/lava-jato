@@ -7,12 +7,15 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
   FileText,
   List,
   MessageCircle,
   Pencil,
   Search,
+  ShieldCheck,
   Trash2,
+  UserX,
   X,
 } from 'lucide-react';
 import { SERVICE_OPTIONS, TIME_SLOTS } from '../data/seed';
@@ -21,6 +24,7 @@ import type {
   AppointmentStatus,
   BookingSource,
   Customer,
+  FinancialSettings,
   LoyaltySettings,
   NotificationLog,
   PaymentMethod,
@@ -36,10 +40,15 @@ import {
   formatTodayISO,
 } from '../utils/geo';
 import {
+  addMinutesToTimeSlot,
+  BOOKING_ARRIVAL_TOLERANCE_MINUTES,
   buildCustomerConfirmedWhatsAppMessage,
+  buildNoShowForfeitedWhatsAppMessage,
+  calcBookingDeposit,
   calcPlanServiceDiscount,
   getClubSecondWashDiscountInfo,
   getPlanRankInfo,
+  isAppointmentPastTolerance,
   sortAppointmentsByPriority,
   type ScreenThemePalette,
 } from '../utils/plans';
@@ -56,6 +65,7 @@ interface AppointmentsViewProps {
   plans: SubscriptionPlan[];
   proximityConfig: ProximityConfig;
   loyaltySettings: LoyaltySettings;
+  financialSettings?: FinancialSettings;
   themePalette: ScreenThemePalette;
   isCreateModalOpen: boolean;
   onCloseCreateModal: () => void;
@@ -64,6 +74,7 @@ interface AppointmentsViewProps {
   onUpdateAppointment: (id: string, input: Partial<Appointment>) => void;
   onUpdateStatus: (id: string, status: AppointmentStatus) => void;
   onConfirmAppointment: (appointmentId: string) => void;
+  onMarkNoShow: (appointmentId: string) => void;
   onNotifyCarReady: (appointmentId: string) => void;
   onOpenReceipt: (appointmentId: string) => void;
   onDeleteAppointment: (id: string) => void;
@@ -158,6 +169,7 @@ export function AppointmentsView({
   plans,
   proximityConfig,
   loyaltySettings,
+  financialSettings,
   themePalette,
   isCreateModalOpen,
   onCloseCreateModal,
@@ -166,6 +178,7 @@ export function AppointmentsView({
   onUpdateAppointment,
   onUpdateStatus,
   onConfirmAppointment,
+  onMarkNoShow,
   onNotifyCarReady,
   onOpenReceipt,
   onDeleteAppointment,
@@ -183,6 +196,7 @@ export function AppointmentsView({
   const [search, setSearch] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmNoShowId, setConfirmNoShowId] = useState<string | null>(null);
 
   // Form state
   const [customerId, setCustomerId] = useState(customers[0]?.id ?? '');
@@ -194,8 +208,10 @@ export function AppointmentsView({
   const [bookingSource, setBookingSource] = useState<BookingSource>('clube');
   const [coveredByPlan, setCoveredByPlan] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('PIX');
+  const [depositConfirmed, setDepositConfirmed] = useState(false);
   const [vipFastTrack, setVipFastTrack] = useState(false);
   const [notes, setNotes] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -366,6 +382,8 @@ export function AppointmentsView({
     setBookingSource(first?.planId ? 'clube' : 'balcao');
     setCoveredByPlan(Boolean(first?.planId) && !discount.eligible);
     setPaymentMethod('PIX');
+    setDepositConfirmed(false);
+    setFormError(null);
     setVipFastTrack(first?.planId === 'black');
     setNotes('');
     onOpenCreateModal();
@@ -382,6 +400,8 @@ export function AppointmentsView({
     setBookingSource(appt.bookingSource ?? 'balcao');
     setCoveredByPlan(appt.coveredByPlan);
     setPaymentMethod(appt.depositPaymentMethod ?? 'PIX');
+    setDepositConfirmed(Boolean(appt.depositPaid));
+    setFormError(null);
     setVipFastTrack(Boolean(appt.vipFastTrack));
     setNotes(appt.notes ?? '');
     onOpenCreateModal();
@@ -437,11 +457,23 @@ export function AppointmentsView({
     }
   };
 
+  const formDeposit = calcBookingDeposit(Number(price) || 0, coveredByPlan);
+  const requiresDepositForNew = !editingId && formDeposit.required;
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
     const c = customers.find((item) => item.id === customerId);
     if (!c) return;
 
+    if (requiresDepositForNew && !depositConfirmed) {
+      setFormError(
+        `O agendamento só pode ser efetuado mediante pagamento de 50% (${formatCurrencyBRL(formDeposit.depositAmount)}).`
+      );
+      return;
+    }
+
+    const deadlineTime = addMinutesToTimeSlot(time, BOOKING_ARRIVAL_TOLERANCE_MINUTES);
     const hasSecondWashBadge = notes.includes(secondWashInfo.badgeText);
     const finalNotes =
       secondWashInfo.eligible && !coveredByPlan && !hasSecondWashBadge
@@ -449,6 +481,17 @@ export function AppointmentsView({
           ? `${secondWashInfo.badgeText} · ${notes.trim()}`
           : secondWashInfo.badgeText
         : notes.trim() || undefined;
+
+    const depositFields = editingId
+      ? {}
+      : {
+          depositRequired: formDeposit.required,
+          depositPercent: formDeposit.required ? formDeposit.percent : 0,
+          depositAmount: formDeposit.required ? formDeposit.depositAmount : 0,
+          remainingAmount: formDeposit.required ? formDeposit.remainingAmount : 0,
+          depositPaid: formDeposit.required ? true : false,
+          depositPaidAt: formDeposit.required ? new Date().toISOString() : undefined,
+        };
 
     const payload = {
       customerId: c.id,
@@ -465,8 +508,11 @@ export function AppointmentsView({
       priorityPlanId: c.planId,
       coveredByPlan,
       depositPaymentMethod: coveredByPlan ? 'Plano do Clube' : paymentMethod,
+      arrivalToleranceMinutes: BOOKING_ARRIVAL_TOLERANCE_MINUTES,
+      arrivalDeadlineTime: deadlineTime,
       vipFastTrack,
       notes: finalNotes,
+      ...depositFields,
     };
 
     if (editingId) {
@@ -475,12 +521,29 @@ export function AppointmentsView({
       onCreateAppointment(payload);
     }
     setEditingId(null);
+    setDepositConfirmed(false);
+    setFormError(null);
     onCloseCreateModal();
   };
 
   const buildAppointmentMsg = (appt: Appointment, customer: Customer) => {
     const first = customer.name.split(' ')[0];
     const rank = getPlanRankInfo(customer.planId, plans);
+    if (appt.noShowForfeited) {
+      return buildNoShowForfeitedWhatsAppMessage({
+        shopName: proximityConfig.shopName,
+        customerFirstName: first,
+        vehicleLabel: appt.vehicleLabel,
+        plate: appt.plate,
+        service: appt.service,
+        dateBR: formatDateBR(appt.date),
+        time: appt.time,
+        depositForfeitedFormatted:
+          appt.depositForfeited && appt.depositAmount
+            ? formatCurrencyBRL(appt.depositAmount)
+            : undefined,
+      });
+    }
     if (appt.status === 'Concluído' || appt.status === 'Em lavagem') {
       return `Olá, ${first}! Seu ${customer.vehicleModel} (${customer.plate}) está sendo finalizado com atendimento ${rank.priorityLabel.toLowerCase()} no ${proximityConfig.shopName}. Selos atuais: ${customer.stamps}/${loyaltySettings.stampsGoal}.`;
     }
@@ -564,6 +627,17 @@ export function AppointmentsView({
                 );
                 const msg = customer ? buildAppointmentMsg(appt, customer) : '';
                 const isDeleting = confirmDeleteId === appt.id;
+                const isConfirmingNoShow = confirmNoShowId === appt.id;
+                const toleranceMin =
+                  appt.arrivalToleranceMinutes ?? BOOKING_ARRIVAL_TOLERANCE_MINUTES;
+                const tolerance = isAppointmentPastTolerance(
+                  appt.date,
+                  appt.time,
+                  toleranceMin
+                );
+                const canMarkNoShow =
+                  !appt.noShowForfeited &&
+                  (appt.status === 'Pendente' || appt.status === 'Confirmado');
 
                 return (
                   <tr key={appt.id} className="hover:bg-slate-50/80 transition-colors">
@@ -574,6 +648,18 @@ export function AppointmentsView({
                       <p className="font-mono text-xs text-slate-500 tabular-nums">
                         {appt.time}
                       </p>
+                      {canMarkNoShow && (
+                        <p
+                          className={`text-[10px] font-semibold mt-0.5 tabular-nums flex items-center gap-1 ${
+                            tolerance.isPast ? 'text-rose-700' : 'text-amber-700'
+                          }`}
+                        >
+                          <Clock className="w-2.5 h-2.5" />
+                          {tolerance.isPast
+                            ? `Atrasado (+${tolerance.minutesLate} min)`
+                            : `Até ${tolerance.deadlineTime} (${toleranceMin}m)`}
+                        </p>
+                      )}
                     </td>
                     <td className="px-5 py-3.5">
                       <p className="font-semibold text-slate-900">{appt.customerName}</p>
@@ -599,17 +685,27 @@ export function AppointmentsView({
                         {appt.depositPaid && appt.depositAmount
                           ? ` · Sinal 50% pago (${formatCurrencyBRL(appt.depositAmount)})`
                           : ''}
-                        {appt.depositPaid && appt.remainingAmount !== undefined && appt.remainingAmount > 0
+                        {!appt.noShowForfeited &&
+                        appt.depositPaid &&
+                        appt.remainingAmount !== undefined &&
+                        appt.remainingAmount > 0
                           ? ` · Resta ${formatCurrencyBRL(appt.remainingAmount)}`
                           : ''}
                       </p>
-                      {appt.managementConfirmed ? (
+                      {appt.noShowForfeited ? (
+                        <p className="text-[11px] font-semibold text-rose-700 mt-0.5">
+                          Perdeu a vez (+{toleranceMin} min)
+                          {appt.depositForfeited && appt.depositAmount
+                            ? ` · Sinal 50% (${formatCurrencyBRL(appt.depositAmount)}) retido`
+                            : ''}
+                        </p>
+                      ) : appt.managementConfirmed ? (
                         <p className="text-[11px] font-medium text-emerald-700 mt-0.5">
-                          Confirmado pela gestão · pronto para aviso ao cliente
+                          Confirmado pela gestão · tolerância {toleranceMin} min (até {tolerance.deadlineTime})
                         </p>
                       ) : appt.status === 'Pendente' ? (
                         <p className="text-[11px] font-medium text-amber-700 mt-0.5">
-                          Aguardando confirmação da gestão
+                          Aguardando confirmação · tolerância até {tolerance.deadlineTime}
                         </p>
                       ) : null}
                     </td>
@@ -666,6 +762,43 @@ export function AppointmentsView({
                               Confirmar
                             </button>
                           )}
+                        {canMarkNoShow &&
+                          (isConfirmingNoShow ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onMarkNoShow(appt.id);
+                                  setConfirmNoShowId(null);
+                                }}
+                                className="px-2.5 h-[36px] rounded-lg bg-rose-600 text-white text-[11px] font-semibold hover:bg-rose-700 cursor-pointer"
+                                title="Confirmar não comparecimento após 15 min e reter 50%"
+                              >
+                                Confirmar perda + 50%
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmNoShowId(null)}
+                                className="px-2 h-[36px] rounded-lg border border-slate-200 text-xs text-slate-600 hover:bg-slate-50 cursor-pointer"
+                              >
+                                Não
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmNoShowId(appt.id)}
+                              className={`inline-flex items-center gap-1 px-2.5 h-[36px] rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                                tolerance.isPast
+                                  ? 'border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100'
+                                  : 'border-slate-200 bg-white text-slate-600 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200'
+                              }`}
+                              title={`Marcar que o cliente não chegou em ${toleranceMin} min (perde a vez e o sinal de 50%)`}
+                            >
+                              <UserX className="w-3.5 h-3.5" />
+                              {tolerance.isPast ? 'Perdeu a vez' : 'Faltou'}
+                            </button>
+                          ))}
                         <button
                           type="button"
                           onClick={() => onOpenReceipt(appt.id)}
@@ -1305,9 +1438,65 @@ export function AppointmentsView({
                   value={paymentMethod}
                   onChange={setPaymentMethod}
                   options={['PIX', 'Cartão de Crédito', 'Cartão de Débito', 'Dinheiro'] as PaymentMethod[]}
-                  label="Forma de pagamento"
+                  label={requiresDepositForNew ? 'Forma de pagamento do sinal (50%)' : 'Forma de pagamento'}
+                  financialSettings={financialSettings}
                   compact
                 />
+              )}
+
+              {requiresDepositForNew ? (
+                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 space-y-2.5">
+                  <p className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                    Agendamento somente mediante 50% pago
+                  </p>
+                  <div className="grid grid-cols-3 gap-2 text-center tabular-nums">
+                    <div className="bg-white border border-slate-200 rounded-lg p-2">
+                      <p className="text-[10px] text-slate-500">Total</p>
+                      <p className="font-mono text-xs font-semibold text-slate-900">
+                        {formatCurrencyBRL(formDeposit.totalPrice)}
+                      </p>
+                    </div>
+                    <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-2">
+                      <p className="text-[10px] text-emerald-800">Sinal 50%</p>
+                      <p className="font-mono text-xs font-semibold text-emerald-900">
+                        {formatCurrencyBRL(formDeposit.depositAmount)}
+                      </p>
+                    </div>
+                    <div className="bg-white border border-slate-200 rounded-lg p-2">
+                      <p className="text-[10px] text-slate-500">Retirada</p>
+                      <p className="font-mono text-xs font-semibold text-slate-900">
+                        {formatCurrencyBRL(formDeposit.remainingAmount)}
+                      </p>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-amber-950 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2 leading-relaxed tabular-nums">
+                    <strong>Tolerância de {BOOKING_ARRIVAL_TOLERANCE_MINUTES} minutos:</strong>{' '}
+                    chegar até <strong>{addMinutesToTimeSlot(time, BOOKING_ARRIVAL_TOLERANCE_MINUTES)}</strong>.{' '}
+                    Se não comparecer, perde a vez e o valor dos 50%.
+                  </p>
+                  <label className="flex items-start gap-2 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={depositConfirmed}
+                      onChange={(e) => setDepositConfirmed(e.target.checked)}
+                      className="w-4 h-4 mt-0.5 accent-emerald-600 rounded shrink-0"
+                    />
+                    <span>
+                      Confirmo que o cliente pagou 50% (
+                      <strong className="font-mono">
+                        {formatCurrencyBRL(formDeposit.depositAmount)}
+                      </strong>
+                      ) via <strong>{paymentMethod}</strong> (sem pagamento não agenda).
+                    </span>
+                  </label>
+                </div>
+              ) : (
+                <p className="text-[11px] text-amber-950 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 leading-relaxed tabular-nums">
+                  <strong>Tolerância de {BOOKING_ARRIVAL_TOLERANCE_MINUTES} min:</strong>{' '}
+                  o cliente tem até <strong>{addMinutesToTimeSlot(time, BOOKING_ARRIVAL_TOLERANCE_MINUTES)}</strong>{' '}
+                  para chegar; após esse prazo, perde a vez.
+                </p>
               )}
 
               <div>
@@ -1323,11 +1512,18 @@ export function AppointmentsView({
                 />
               </div>
 
+              {formError && (
+                <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+                  {formError}
+                </p>
+              )}
+
               <div className="flex items-center justify-end gap-3 pt-2">
                 <button
                   type="button"
                   onClick={() => {
                     setEditingId(null);
+                    setFormError(null);
                     onCloseCreateModal();
                   }}
                   className="px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer"
@@ -1336,9 +1532,14 @@ export function AppointmentsView({
                 </button>
                 <button
                   type="submit"
-                  className={`px-5 py-2 text-sm font-semibold rounded-lg cursor-pointer ${themePalette.primaryBtn}`}
+                  disabled={requiresDepositForNew && !depositConfirmed}
+                  className={`px-5 py-2 text-sm font-semibold rounded-lg disabled:opacity-50 cursor-pointer ${themePalette.primaryBtn}`}
                 >
-                  {editingId ? 'Salvar alterações' : 'Confirmar agendamento'}
+                  {editingId
+                    ? 'Salvar alterações'
+                    : requiresDepositForNew
+                      ? `Confirmar 50% (${formatCurrencyBRL(formDeposit.depositAmount)}) e agendar`
+                      : 'Confirmar agendamento'}
                 </button>
               </div>
             </form>

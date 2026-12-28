@@ -9,6 +9,7 @@ import {
   Plus,
   QrCode,
   Search,
+  ShieldCheck,
   Sparkles,
   Trash2,
   UserPlus,
@@ -28,6 +29,8 @@ import type {
 import { PaymentMethodSelector } from './ui/PaymentMethodSelector';
 import { formatCurrencyBRL, formatPlate, formatTodayISO, makeId } from '../utils/geo';
 import {
+  BOOKING_ARRIVAL_TOLERANCE_MINUTES,
+  calcBookingDeposit,
   calcPlanServiceDiscount,
   getClubSecondWashDiscountInfo,
   type ScreenThemePalette,
@@ -57,6 +60,12 @@ export interface WalkInOrderPayload {
   totalPrice: number;
   paymentMethod: PaymentMethod;
   notes?: string;
+  depositRequired?: boolean;
+  depositPercent?: number;
+  depositAmount?: number;
+  remainingAmount?: number;
+  depositPaid?: boolean;
+  depositPaymentMethod?: PaymentMethod;
 }
 
 interface WalkInServicesViewProps {
@@ -133,6 +142,7 @@ export function WalkInServicesView({
   const [walkModel, setWalkModel] = useState('');
   const [walkColor, setWalkColor] = useState('');
   const [walkPlate, setWalkPlate] = useState('');
+  const [depositConfirmed, setDepositConfirmed] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
   // Keep vehicle qualification synced with locked customer or selected registered customer
@@ -220,6 +230,8 @@ export function WalkInServicesView({
       rawWashPrice - secondWashDiscount.discountAmount - planWashDiscount.discountAmount
     ) +
     Math.max(0, rawExtrasTotal - planExtrasDiscount.discountAmount);
+  const clientDeposit = calcBookingDeposit(totalPrice, false);
+  const requiresClientDeposit = !isAdm && clientDeposit.required;
 
   const totalMinutes =
     (selectedWash?.durationMinutes ?? 0) +
@@ -277,6 +289,12 @@ export function WalkInServicesView({
       setFormError('Escolha ao menos uma lavagem avulsa ou um serviço extra.');
       return;
     }
+    if (requiresClientDeposit && !depositConfirmed) {
+      setFormError(
+        `Para agendar, confirme o pagamento de 50% (${formatCurrencyBRL(clientDeposit.depositAmount)}) e a regra de tolerância de ${BOOKING_ARRIVAL_TOLERANCE_MINUTES} minutos.`
+      );
+      return;
+    }
 
     const items: ServiceReceiptItem[] = [];
     if (selectedWash) {
@@ -315,6 +333,25 @@ export function WalkInServicesView({
         : selectedWash.name
       : `Serviços extras (${selectedExtras.length})`;
     const serviceSummaryName = `${baseSummary} · ${categoryMeta.shortLabel}`;
+    const depositFields = requiresClientDeposit
+      ? {
+          depositRequired: true,
+          depositPercent: clientDeposit.percent,
+          depositAmount: clientDeposit.depositAmount,
+          remainingAmount: clientDeposit.remainingAmount,
+          depositPaid: true,
+          depositPaymentMethod: paymentMethod,
+        }
+      : {};
+    const finalNotes = requiresClientDeposit
+      ? [
+          `Sinal 50% pago (${formatCurrencyBRL(clientDeposit.depositAmount)} via ${paymentMethod})`,
+          `Tolerância ${BOOKING_ARRIVAL_TOLERANCE_MINUTES} min`,
+          notes.trim(),
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : notes.trim() || undefined;
 
     const activeCustomerId = lockedCustomerId ?? selectedCustomerId;
 
@@ -334,7 +371,8 @@ export function WalkInServicesView({
           items,
           totalPrice: Number(totalPrice.toFixed(2)),
           paymentMethod,
-          notes: notes.trim() || undefined,
+          notes: finalNotes,
+          ...depositFields,
         });
       } else {
         onCreateWalkInOrder({
@@ -351,7 +389,8 @@ export function WalkInServicesView({
           items,
           totalPrice: Number(totalPrice.toFixed(2)),
           paymentMethod,
-          notes: notes.trim() || undefined,
+          notes: finalNotes,
+          ...depositFields,
         });
       }
       setWalkName('');
@@ -372,12 +411,14 @@ export function WalkInServicesView({
         items,
         totalPrice: Number(totalPrice.toFixed(2)),
         paymentMethod,
-        notes: notes.trim() || undefined,
+        notes: finalNotes,
+        ...depositFields,
       });
     }
 
     setSelectedExtraIds([]);
     setNotes('');
+    setDepositConfirmed(false);
   };
 
   return (
@@ -936,6 +977,31 @@ export function WalkInServicesView({
               />
             </div>
 
+            {requiresClientDeposit && (
+              <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 space-y-2.5">
+                <p className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                  Sinal obrigatório de 50%: {formatCurrencyBRL(clientDeposit.depositAmount)}
+                </p>
+                <p className="text-[11px] text-amber-950 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2 leading-relaxed">
+                  Sem o pagamento dos 50%, o agendamento não é realizado. Tolerância de{' '}
+                  <strong>{BOOKING_ARRIVAL_TOLERANCE_MINUTES} min</strong> após o horário — se não comparecer, perde a vez e os 50%.
+                </p>
+                <label className="flex items-start gap-2 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={depositConfirmed}
+                    onChange={(e) => setDepositConfirmed(e.target.checked)}
+                    className="w-4 h-4 mt-0.5 accent-emerald-600 rounded shrink-0"
+                  />
+                  <span>
+                    Confirmo o pagamento de 50% ({formatCurrencyBRL(clientDeposit.depositAmount)}) via{' '}
+                    <strong>{paymentMethod}</strong> e a regra de {BOOKING_ARRIVAL_TOLERANCE_MINUTES} min.
+                  </span>
+                </label>
+              </div>
+            )}
+
             {formError && (
               <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
                 {formError}
@@ -944,11 +1010,13 @@ export function WalkInServicesView({
 
             <button
               type="submit"
-              disabled={!selectedWash && selectedExtras.length === 0}
+              disabled={(!selectedWash && selectedExtras.length === 0) || (requiresClientDeposit && !depositConfirmed)}
               className={`w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-lg text-sm font-semibold transition-colors disabled:opacity-50 cursor-pointer ${themePalette.primaryBtn}`}
             >
               <FileText className="w-4 h-4" />
-              Confirmar pedido e emitir recibo
+              {requiresClientDeposit
+                ? `Pagar sinal (${formatCurrencyBRL(clientDeposit.depositAmount)}) e agendar`
+                : 'Confirmar pedido e emitir recibo'}
             </button>
           </form>
 

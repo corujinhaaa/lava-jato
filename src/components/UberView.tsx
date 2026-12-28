@@ -6,8 +6,10 @@ import {
   Clock,
   Crown,
   FileText,
+  Handshake,
   QrCode,
   Search,
+  ShieldCheck,
   Sparkles,
   UserPlus,
 } from 'lucide-react';
@@ -19,11 +21,18 @@ import type {
   PaymentMethod,
   ProximityConfig,
   ServiceReceiptItem,
+  UberPartnerGroup,
   VehicleCategory,
 } from '../types/lavajato';
+import {
+  UberPartnerGroupsPanel,
+  type UberGroupDraft,
+} from './UberPartnerGroupsPanel';
 import { PaymentMethodSelector } from './ui/PaymentMethodSelector';
 import { formatCurrencyBRL, formatPlate, formatTodayISO, makeId } from '../utils/geo';
 import {
+  BOOKING_ARRIVAL_TOLERANCE_MINUTES,
+  calcBookingDeposit,
   calcPlanServiceDiscount,
   getClubSecondWashDiscountInfo,
   type ScreenThemePalette,
@@ -160,11 +169,17 @@ interface UberViewProps {
   proximityConfig: ProximityConfig;
   financialSettings?: FinancialSettings;
   themePalette: ScreenThemePalette;
+  uberGroups?: UberPartnerGroup[];
   onCreateWalkInOrder: (payload: WalkInOrderPayload) => void;
   onOpenReceipt?: (appointmentId: string) => void;
   onOpenScanner?: () => void;
   onOpenQrCard?: (customerId: string) => void;
   onOpenCategories?: () => void;
+  onCreateUberGroup?: (draft: UberGroupDraft) => void;
+  onUpdateUberGroup?: (id: string, patch: Partial<UberPartnerGroup>) => void;
+  onDeleteUberGroup?: (id: string) => void;
+  onRecordUberGroupWash?: (id: string) => void;
+  onRedeemUberLeaderFreeWash?: (id: string) => void;
 }
 
 export function UberView({
@@ -176,13 +191,21 @@ export function UberView({
   proximityConfig,
   financialSettings,
   themePalette,
+  uberGroups = [],
   onCreateWalkInOrder,
   onOpenReceipt,
   onOpenScanner,
   onOpenQrCard,
   onOpenCategories,
+  onCreateUberGroup,
+  onUpdateUberGroup,
+  onDeleteUberGroup,
+  onRecordUberGroupWash,
+  onRedeemUberLeaderFreeWash,
 }: UberViewProps) {
   const isAdm = mode === 'adm';
+  const [uberTab, setUberTab] = useState<'atendimento' | 'grupos'>('atendimento');
+  const [selectedGroupId, setSelectedGroupId] = useState<string>('');
   const [selectedTierId, setSelectedTierId] = useState<UberTierId>('uberx');
   const [selectedServiceId, setSelectedServiceId] = useState<string>(UBER_SERVICES[0].id);
   const [selectedExtraIds, setSelectedExtraIds] = useState<string[]>([]);
@@ -211,6 +234,7 @@ export function UberView({
   const [driverModel, setDriverModel] = useState('');
   const [driverColor, setDriverColor] = useState('');
   const [driverPlate, setDriverPlate] = useState('');
+  const [depositConfirmed, setDepositConfirmed] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -278,12 +302,42 @@ export function UberView({
   const totalPlanDiscount =
     planWashDiscount.discountAmount + planExtrasDiscount.discountAmount;
 
-  const totalPrice =
+  const activeUberGroups = useMemo(
+    () => uberGroups.filter((g) => g.active),
+    [uberGroups]
+  );
+  const selectedUberGroup = useMemo(
+    () =>
+      isAdm
+        ? activeUberGroups.find((g) => g.id === selectedGroupId) ?? null
+        : null,
+    [isAdm, activeUberGroups, selectedGroupId]
+  );
+
+  const subtotalAfterPlan =
     Math.max(
       0,
       baseServicePrice - secondWashDiscount.discountAmount - planWashDiscount.discountAmount
     ) +
     Math.max(0, extrasTotal - planExtrasDiscount.discountAmount);
+  const safeGroupDiscountValue =
+    selectedUberGroup && Number.isFinite(selectedUberGroup.discountValue)
+      ? Math.max(0, selectedUberGroup.discountValue)
+      : 0;
+  const rawGroupDiscount = selectedUberGroup
+    ? selectedUberGroup.discountType === 'percent'
+      ? Number(((subtotalAfterPlan * Math.min(100, safeGroupDiscountValue)) / 100).toFixed(2))
+      : safeGroupDiscountValue
+    : 0;
+  const groupDiscountAmount = selectedUberGroup
+    ? Math.min(subtotalAfterPlan, Math.max(0, rawGroupDiscount))
+    : 0;
+  const totalPrice = Math.max(
+    0,
+    Number((subtotalAfterPlan - groupDiscountAmount).toFixed(2))
+  );
+  const clientDeposit = calcBookingDeposit(totalPrice, false);
+  const requiresClientDeposit = !isAdm && clientDeposit.required;
   const totalMinutes =
     activeService.durationMinutes +
     chosenExtras.reduce((sum, e) => sum + e.durationMinutes, 0);
@@ -348,6 +402,13 @@ export function UberView({
     e.preventDefault();
     setFormError(null);
 
+    if (requiresClientDeposit && !depositConfirmed) {
+      setFormError(
+        `Para agendar, confirme o pagamento de 50% (${formatCurrencyBRL(clientDeposit.depositAmount)}) e a regra de tolerância de ${BOOKING_ARRIVAL_TOLERANCE_MINUTES} minutos.`
+      );
+      return;
+    }
+
     const items: ServiceReceiptItem[] = [
       {
         id: makeId('item'),
@@ -377,6 +438,15 @@ export function UberView({
             },
           ]
         : []),
+      ...(selectedUberGroup && groupDiscountAmount > 0
+        ? [
+            {
+              id: makeId('item'),
+              description: `Cupom ${selectedUberGroup.couponCode} (${selectedUberGroup.groupName})`,
+              price: -groupDiscountAmount,
+            },
+          ]
+        : []),
     ];
 
     const serviceSummaryName =
@@ -384,9 +454,25 @@ export function UberView({
         ? `${activeTier.name} · ${activeService.name} (${categoryMeta.shortLabel}) + ${chosenExtras.length} extra${chosenExtras.length > 1 ? 's' : ''}`
         : `${activeTier.name} · ${activeService.name} (${categoryMeta.shortLabel})`;
 
+    const depositFields = requiresClientDeposit
+      ? {
+          depositRequired: true,
+          depositPercent: clientDeposit.percent,
+          depositAmount: clientDeposit.depositAmount,
+          remainingAmount: clientDeposit.remainingAmount,
+          depositPaid: true,
+          depositPaymentMethod: paymentMethod,
+        }
+      : {};
+    const groupNote = selectedUberGroup
+      ? ` · Grupo ${selectedUberGroup.groupName} (${selectedUberGroup.couponCode})`
+      : '';
+    const depositNote = requiresClientDeposit
+      ? ` · Sinal 50% pago (${formatCurrencyBRL(clientDeposit.depositAmount)} via ${paymentMethod}) · Tolerância ${BOOKING_ARRIVAL_TOLERANCE_MINUTES} min`
+      : '';
     const fullNotes = notes.trim()
-      ? `Modalidade ${activeTier.name} · Porte ${categoryMeta.shortLabel} · ${notes.trim()}`
-      : `Motorista ${activeTier.name} · Porte ${categoryMeta.shortLabel}`;
+      ? `Modalidade ${activeTier.name} · Porte ${categoryMeta.shortLabel}${groupNote}${depositNote} · ${notes.trim()}`
+      : `Motorista ${activeTier.name} · Porte ${categoryMeta.shortLabel}${groupNote}${depositNote}`;
 
     if (!lockedCustomerId && customerMode === 'rapido') {
       if (
@@ -411,6 +497,7 @@ export function UberView({
           totalPrice,
           paymentMethod,
           notes: fullNotes,
+          ...depositFields,
         });
       } else {
         onCreateWalkInOrder({
@@ -428,6 +515,7 @@ export function UberView({
           totalPrice,
           paymentMethod,
           notes: fullNotes,
+          ...depositFields,
         });
       }
 
@@ -438,24 +526,34 @@ export function UberView({
       setDriverPlate('');
       setCategoryTouched(false);
     } else {
-      const targetId = lockedCustomerId ?? selectedCustomerId;
-      if (!targetId) {
+      const candidateId = lockedCustomerId ?? selectedCustomerId;
+      const existingCustomer =
+        customers.find((c) => c.id === candidateId) ??
+        (lockedCustomerId ? null : customers[0] ?? null);
+      if (!existingCustomer) {
         setFormError('Selecione um motorista cadastrado.');
         return;
       }
       onCreateWalkInOrder({
-        existingCustomerId: targetId,
+        existingCustomerId: existingCustomer.id,
         vehicleCategory: selectedCategory,
         serviceSummaryName,
         items,
         totalPrice,
         paymentMethod,
         notes: fullNotes,
+        ...depositFields,
       });
     }
 
+    if (selectedUberGroup && onRecordUberGroupWash) {
+      onRecordUberGroupWash(selectedUberGroup.id);
+    }
+
     setSelectedExtraIds([]);
+    setSelectedGroupId('');
     setNotes('');
+    setDepositConfirmed(false);
   };
 
   return (
@@ -494,13 +592,63 @@ export function UberView({
         </div>
       </div>
 
-      {/* Separated Uber Modalities Sub-Tabs (UberX | Uber Comfort | Uber Black) */}
-      <section className="space-y-4">
+      {isAdm && (
         <div
-          className="grid grid-cols-3 gap-2 sm:gap-3"
+          className="inline-flex w-full sm:w-auto p-1 rounded-xl bg-slate-100 border border-slate-200 gap-1"
           role="tablist"
-          aria-label="Modalidades Uber"
+          aria-label="Seções Uber"
         >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={uberTab === 'atendimento'}
+            onClick={() => setUberTab('atendimento')}
+            className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 min-h-[40px] rounded-lg text-sm font-semibold transition-colors cursor-pointer ${
+              uberTab === 'atendimento'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Car className="w-4 h-4" />
+            Atendimento Uber
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={uberTab === 'grupos'}
+            onClick={() => setUberTab('grupos')}
+            className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 min-h-[40px] rounded-lg text-sm font-semibold transition-colors cursor-pointer ${
+              uberTab === 'grupos'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Handshake className="w-4 h-4" />
+            Grupos Parceiros ({uberGroups.length})
+          </button>
+        </div>
+      )}
+
+      {isAdm && uberTab === 'grupos' ? (
+        <UberPartnerGroupsPanel
+          groups={uberGroups}
+          proximityConfig={proximityConfig}
+          themePalette={themePalette}
+          onCreateGroup={(draft) => onCreateUberGroup?.(draft)}
+          onUpdateGroup={(id, patch) => onUpdateUberGroup?.(id, patch)}
+          onDeleteGroup={(id) => onDeleteUberGroup?.(id)}
+          onRecordGroupWash={(id) => onRecordUberGroupWash?.(id)}
+          onRedeemLeaderFreeWash={(id) => onRedeemUberLeaderFreeWash?.(id)}
+        />
+      ) : (
+        <>
+          {/* Separated Uber Modalities Sub-Tabs (UberX | Uber Comfort | Uber Black) */}
+          <section className="space-y-4">
+            <div
+              className="grid grid-cols-3 gap-2 sm:gap-3"
+              role="tablist"
+              aria-label="Modalidades Uber"
+            >
           {UBER_TIERS.map((tier) => {
             const active = selectedTierId === tier.id;
             return (
@@ -763,6 +911,16 @@ export function UberView({
                   </span>
                 </div>
               )}
+              {selectedUberGroup && groupDiscountAmount > 0 && (
+                <div className="flex items-start justify-between gap-3 text-xs text-emerald-700 font-semibold">
+                  <span>
+                    Cupom {selectedUberGroup.couponCode} ({selectedUberGroup.groupName})
+                  </span>
+                  <span className="font-mono tabular-nums">
+                    -{formatCurrencyBRL(groupDiscountAmount)}
+                  </span>
+                </div>
+              )}
               <div className="flex items-baseline justify-between pt-3 border-t border-slate-100">
                 <span className="text-sm font-semibold text-slate-900">Total a pagar</span>
                 <span className="font-display text-2xl font-semibold text-slate-900 tabular-nums">
@@ -770,6 +928,35 @@ export function UberView({
                 </span>
               </div>
             </div>
+
+            {isAdm && activeUberGroups.length > 0 && (
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Grupo de Uber Parceiro / Cupom (opcional)
+                </label>
+                <select
+                  value={selectedGroupId}
+                  onChange={(e) => setSelectedGroupId(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
+                >
+                  <option value="">Sem cupom de grupo</option>
+                  {activeUberGroups.map((group) => (
+                    <option key={group.id} value={group.id}>
+                      {group.couponCode} — {group.groupName} (
+                      {group.discountType === 'percent'
+                        ? `${group.discountValue}% OFF`
+                        : `${formatCurrencyBRL(group.discountValue)} OFF`}
+                      )
+                    </option>
+                  ))}
+                </select>
+                {selectedUberGroup && (
+                  <p className="text-[11px] text-emerald-700 mt-1">
+                    Ao confirmar, soma +1 lavagem no ciclo do grupo ({selectedUberGroup.groupWashesCount + 1} no total).
+                  </p>
+                )}
+              </div>
+            )}
 
             {!lockedCustomerId && (
               <div className="space-y-3">
@@ -936,6 +1123,31 @@ export function UberView({
               />
             </div>
 
+            {requiresClientDeposit && (
+              <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 space-y-2.5">
+                <p className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                  Sinal obrigatório de 50%: {formatCurrencyBRL(clientDeposit.depositAmount)}
+                </p>
+                <p className="text-[11px] text-amber-950 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2 leading-relaxed">
+                  Sem o pagamento dos 50%, o agendamento não é realizado. Tolerância de{' '}
+                  <strong>{BOOKING_ARRIVAL_TOLERANCE_MINUTES} min</strong> após o horário — se não comparecer, perde a vez e os 50%.
+                </p>
+                <label className="flex items-start gap-2 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={depositConfirmed}
+                    onChange={(e) => setDepositConfirmed(e.target.checked)}
+                    className="w-4 h-4 mt-0.5 accent-emerald-600 rounded shrink-0"
+                  />
+                  <span>
+                    Confirmo o pagamento de 50% ({formatCurrencyBRL(clientDeposit.depositAmount)}) via{' '}
+                    <strong>{paymentMethod}</strong> e a regra de {BOOKING_ARRIVAL_TOLERANCE_MINUTES} min.
+                  </span>
+                </label>
+              </div>
+            )}
+
             {formError && (
               <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
                 {formError}
@@ -944,10 +1156,13 @@ export function UberView({
 
             <button
               type="submit"
-              className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-lg bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 cursor-pointer"
+              disabled={requiresClientDeposit && !depositConfirmed}
+              className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-lg bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
             >
               <FileText className="w-4 h-4" />
-              Confirmar {activeTier.name} ({categoryMeta.shortLabel}) e emitir recibo
+              {requiresClientDeposit
+                ? `Pagar sinal (${formatCurrencyBRL(clientDeposit.depositAmount)}) e agendar`
+                : `Confirmar ${activeTier.name} (${categoryMeta.shortLabel}) e emitir recibo`}
             </button>
           </form>
 
@@ -1008,6 +1223,8 @@ export function UberView({
           )}
         </aside>
       </div>
+        </>
+      )}
     </div>
   );
 }

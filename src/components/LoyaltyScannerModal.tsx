@@ -47,12 +47,18 @@ export function LoyaltyScannerModal({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const timerRef = useRef<number | null>(null);
+  const playTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
 
   const matchedCustomer = matchedCustomerId
     ? customers.find((c) => c.id === matchedCustomerId) ?? null
     : null;
 
   const stopCamera = () => {
+    if (playTimerRef.current !== null) {
+      window.clearTimeout(playTimerRef.current);
+      playTimerRef.current = null;
+    }
     if (timerRef.current !== null) {
       window.clearInterval(timerRef.current);
       timerRef.current = null;
@@ -61,11 +67,17 @@ export function LoyaltyScannerModal({
       streamRef.current.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
     }
-    setCameraActive(false);
+    if (mountedRef.current) {
+      setCameraActive(false);
+    }
   };
 
   useEffect(() => {
-    return () => stopCamera();
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      stopCamera();
+    };
   }, []);
 
   const handleMatchCode = (raw: string) => {
@@ -102,10 +114,14 @@ export function LoyaltyScannerModal({
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: 'environment' },
       });
+      if (!mountedRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       streamRef.current = stream;
       setCameraActive(true);
 
-      window.setTimeout(() => {
+      playTimerRef.current = window.setTimeout(() => {
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
           void videoRef.current.play().catch(() => {
@@ -127,6 +143,7 @@ export function LoyaltyScannerModal({
         detector
           .detect(videoRef.current)
           .then((codes) => {
+            if (!mountedRef.current) return;
             const first = codes.find((c) => c.rawValue)?.rawValue;
             if (first) {
               stopCamera();
@@ -138,10 +155,12 @@ export function LoyaltyScannerModal({
           });
       }, 450);
     } catch {
-      setCameraActive(false);
-      setCameraNote(
-        'Permissão de câmera negada ou sem câmera conectada. Digite o código do cartão ou placa do veículo abaixo.'
-      );
+      if (mountedRef.current) {
+        setCameraActive(false);
+        setCameraNote(
+          'Permissão de câmera negada ou sem câmera conectada. Digite o código do cartão ou placa do veículo abaixo.'
+        );
+      }
     }
   };
 

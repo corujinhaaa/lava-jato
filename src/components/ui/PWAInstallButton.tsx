@@ -1,5 +1,13 @@
 import { useState } from 'react';
-import { Download, PlusSquare, Share, Smartphone, X } from 'lucide-react';
+import {
+  Download,
+  ExternalLink,
+  MoreVertical,
+  PlusSquare,
+  Share,
+  Smartphone,
+  X,
+} from 'lucide-react';
 import { usePWAInstall } from '../../hooks/usePWAInstall';
 
 interface PWAInstallButtonProps {
@@ -11,8 +19,16 @@ export function PWAInstallButton({
   variant = 'hero',
   className = '',
 }: PWAInstallButtonProps) {
-  const { isInstallable, isInstalled, isIOS, canShowInstall, install } = usePWAInstall();
-  const [showIOSGuide, setShowIOSGuide] = useState(false);
+  const {
+    isInstallable,
+    isInstalled,
+    isIOS,
+    isAndroid,
+    isInAppBrowser,
+    canShowInstall,
+    install,
+  } = usePWAInstall();
+  const [showGuide, setShowGuide] = useState(false);
 
   if (isInstalled || !canShowInstall) {
     return null;
@@ -23,9 +39,7 @@ export function PWAInstallButton({
       await install();
       return;
     }
-    if (isIOS) {
-      setShowIOSGuide(true);
-    }
+    setShowGuide(true);
   };
 
   return (
@@ -47,8 +61,10 @@ export function PWAInstallButton({
               </p>
               <p className="text-xs sm:text-sm text-slate-300 mt-0.5 leading-snug">
                 {isInstallable
-                  ? 'Instale em tela cheia para acesso rápido e modo offline.'
-                  : 'Adicione à tela inicial do iPhone ou iPad para abrir em tela cheia.'}
+                  ? 'Instale em tela cheia para acesso rápido e fila da rampa em 1 toque.'
+                  : isInAppBrowser
+                    ? 'Abra no Chrome ou Safari para instalar na tela inicial.'
+                    : 'Adicione à tela inicial do celular para abrir como aplicativo.'}
               </p>
             </div>
           </div>
@@ -58,7 +74,7 @@ export function PWAInstallButton({
             className="inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl bg-sky-500 text-slate-950 text-sm sm:text-base font-bold hover:bg-sky-400 active:scale-[0.99] transition whitespace-nowrap shrink-0 cursor-pointer w-full sm:w-auto"
           >
             <Download className="w-5 h-5 shrink-0" />
-            <span>Instalar App</span>
+            <span>{isInstallable ? 'Instalar App' : 'Como Instalar'}</span>
           </button>
         </section>
       ) : variant === 'header' ? (
@@ -83,13 +99,13 @@ export function PWAInstallButton({
         </button>
       )}
 
-      {showIOSGuide && (
+      {showGuide && (
         <div
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/70 backdrop-blur-xs p-4"
           role="dialog"
           aria-modal="true"
-          aria-labelledby="ios-install-title"
-          onClick={() => setShowIOSGuide(false)}
+          aria-labelledby="pwa-install-guide-title"
+          onClick={() => setShowGuide(false)}
         >
           <div
             className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-2xl border border-slate-200 space-y-4"
@@ -104,10 +120,14 @@ export function PWAInstallButton({
                 />
                 <div>
                   <h3
-                    id="ios-install-title"
+                    id="pwa-install-guide-title"
                     className="font-display text-lg font-semibold text-slate-900 leading-tight"
                   >
-                    Instalar no iPhone / iPad
+                    {isIOS
+                      ? 'Instalar no iPhone / iPad'
+                      : isAndroid
+                        ? 'Instalar no Android'
+                        : 'Instalar no celular'}
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
                     Abra em tela cheia como aplicativo
@@ -116,7 +136,7 @@ export function PWAInstallButton({
               </div>
               <button
                 type="button"
-                onClick={() => setShowIOSGuide(false)}
+                onClick={() => setShowGuide(false)}
                 className="p-2 -mr-2 -mt-2 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
                 aria-label="Fechar instruções"
               >
@@ -124,51 +144,99 @@ export function PWAInstallButton({
               </button>
             </div>
 
-            <ol className="space-y-3 text-sm text-slate-700">
-              <li className="flex items-start gap-3">
-                <span className="w-7 h-7 rounded-full bg-sky-100 text-sky-700 font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">
-                  1
+            {isInAppBrowser && (
+              <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900 leading-relaxed flex items-start gap-2">
+                <ExternalLink className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
+                <span>
+                  Você abriu dentro do navegador do WhatsApp ou Instagram. Toque no menu{' '}
+                  <strong>⋮</strong> (ou ícone de navegador) e escolha{' '}
+                  <strong>Abrir no {isIOS ? 'Safari' : 'Chrome'}</strong> para liberar a instalação.
                 </span>
-                <span className="leading-relaxed">
-                  Toque no ícone{' '}
-                  <strong className="inline-flex items-center gap-1 text-slate-900">
-                    <Share className="w-4 h-4 text-sky-600" />
-                    Compartilhar
-                  </strong>{' '}
-                  na barra do Safari.
-                </span>
-              </li>
-              <li className="flex items-start gap-3">
-                <span className="w-7 h-7 rounded-full bg-sky-100 text-sky-700 font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">
-                  2
-                </span>
-                <span className="leading-relaxed">
-                  Role para baixo e toque em{' '}
-                  <strong className="inline-flex items-center gap-1 text-slate-900">
-                    <PlusSquare className="w-4 h-4 text-sky-600" />
-                    Adicionar à Tela de Início
-                  </strong>
-                  .
-                </span>
-              </li>
-              <li className="flex items-start gap-3">
-                <span className="w-7 h-7 rounded-full bg-sky-100 text-sky-700 font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">
-                  3
-                </span>
-                <span className="leading-relaxed">
-                  Confirme em <strong className="text-slate-900">Adicionar</strong> para ter o{' '}
-                  <strong className="inline-flex items-center gap-1 text-slate-900">
-                    <Smartphone className="w-4 h-4 text-sky-600" />
-                    Coruja Lava Jato
-                  </strong>{' '}
-                  em tela cheia.
-                </span>
-              </li>
-            </ol>
+              </div>
+            )}
+
+            {isIOS ? (
+              <ol className="space-y-3 text-sm text-slate-700">
+                <li className="flex items-start gap-3">
+                  <span className="w-7 h-7 rounded-full bg-sky-100 text-sky-700 font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">
+                    1
+                  </span>
+                  <span className="leading-relaxed">
+                    Toque no ícone{' '}
+                    <strong className="inline-flex items-center gap-1 text-slate-900">
+                      <Share className="w-4 h-4 text-sky-600" />
+                      Compartilhar
+                    </strong>{' '}
+                    na barra do Safari.
+                  </span>
+                </li>
+                <li className="flex items-start gap-3">
+                  <span className="w-7 h-7 rounded-full bg-sky-100 text-sky-700 font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">
+                    2
+                  </span>
+                  <span className="leading-relaxed">
+                    Role para baixo e toque em{' '}
+                    <strong className="inline-flex items-center gap-1 text-slate-900">
+                      <PlusSquare className="w-4 h-4 text-sky-600" />
+                      Adicionar à Tela de Início
+                    </strong>
+                    .
+                  </span>
+                </li>
+                <li className="flex items-start gap-3">
+                  <span className="w-7 h-7 rounded-full bg-sky-100 text-sky-700 font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">
+                    3
+                  </span>
+                  <span className="leading-relaxed">
+                    Confirme em <strong className="text-slate-900">Adicionar</strong> para ter o{' '}
+                    <strong className="inline-flex items-center gap-1 text-slate-900">
+                      <Smartphone className="w-4 h-4 text-sky-600" />
+                      Coruja Lava Jato
+                    </strong>{' '}
+                    na tela inicial.
+                  </span>
+                </li>
+              </ol>
+            ) : (
+              <ol className="space-y-3 text-sm text-slate-700">
+                <li className="flex items-start gap-3">
+                  <span className="w-7 h-7 rounded-full bg-sky-100 text-sky-700 font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">
+                    1
+                  </span>
+                  <span className="leading-relaxed">
+                    No Chrome, toque nos três pontinhos{' '}
+                    <strong className="inline-flex items-center gap-0.5 text-slate-900">
+                      <MoreVertical className="w-4 h-4 text-sky-600" />
+                      Menu
+                    </strong>{' '}
+                    no canto superior direito.
+                  </span>
+                </li>
+                <li className="flex items-start gap-3">
+                  <span className="w-7 h-7 rounded-full bg-sky-100 text-sky-700 font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">
+                    2
+                  </span>
+                  <span className="leading-relaxed">
+                    Toque em{' '}
+                    <strong className="text-slate-900">Instalar aplicativo</strong> ou{' '}
+                    <strong className="text-slate-900">Adicionar à tela inicial</strong>.
+                  </span>
+                </li>
+                <li className="flex items-start gap-3">
+                  <span className="w-7 h-7 rounded-full bg-sky-100 text-sky-700 font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">
+                    3
+                  </span>
+                  <span className="leading-relaxed">
+                    Confirme em <strong className="text-slate-900">Instalar</strong> e o ícone{' '}
+                    <strong className="text-slate-900">Coruja Lava Jato</strong> aparece junto dos seus apps.
+                  </span>
+                </li>
+              </ol>
+            )}
 
             <button
               type="button"
-              onClick={() => setShowIOSGuide(false)}
+              onClick={() => setShowGuide(false)}
               className="w-full min-h-[48px] rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 transition cursor-pointer"
             >
               Entendi

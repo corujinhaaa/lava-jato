@@ -31,6 +31,8 @@ import {
   formatTodayISO,
 } from '../utils/geo';
 import {
+  addMinutesToTimeSlot,
+  BOOKING_ARRIVAL_TOLERANCE_MINUTES,
   buildManagementBookingWhatsAppMessage,
   calcBookingDeposit,
   type ScreenThemePalette,
@@ -164,19 +166,21 @@ export function MotosView({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeCustomer) return;
-    if (isClient && !depositChecked) return;
+    if (deposit.required && !depositChecked) return;
 
     const cleanModel = motoModel.trim() || `Moto ${selectedSize.shortLabel}`;
     const cleanColor = motoColor.trim() || 'Padrão';
     const cleanPlate = motoPlate.trim() ? formatPlate(motoPlate) : activeCustomer.plate;
     const serviceLabel = `Moto · ${selectedWash.name} (${selectedSize.shortLabel})`;
     const vehicleLabel = `${cleanModel} · ${cleanColor}`;
+    const deadlineTime = addMinutesToTimeSlot(time, BOOKING_ARRIVAL_TOLERANCE_MINUTES);
 
     const fullNotes = [
       `Cilindrada: ${selectedSize.label}`,
-      isClient
+      deposit.required
         ? `Sinal 50% pago (${formatCurrencyBRL(deposit.depositAmount)} via ${effectivePaymentMethod})`
         : `Pagamento via ${effectivePaymentMethod}`,
+      `Tolerância ${BOOKING_ARRIVAL_TOLERANCE_MINUTES} min (até ${deadlineTime})`,
       notes.trim(),
     ]
       .filter(Boolean)
@@ -192,11 +196,11 @@ export function MotosView({
       time,
       notes: fullNotes,
       coveredByPlan: false,
-      depositRequired: isClient,
-      depositPercent: isClient ? deposit.percent : undefined,
-      depositAmount: isClient ? deposit.depositAmount : undefined,
-      remainingAmount: isClient ? deposit.remainingAmount : undefined,
-      depositPaid: isClient ? true : false,
+      depositRequired: deposit.required,
+      depositPercent: deposit.required ? deposit.percent : undefined,
+      depositAmount: deposit.required ? deposit.depositAmount : undefined,
+      remainingAmount: deposit.required ? deposit.remainingAmount : undefined,
+      depositPaid: deposit.required,
       depositPaymentMethod: effectivePaymentMethod,
       fromCustomerPortal: isClient,
     });
@@ -211,8 +215,8 @@ export function MotosView({
       dateBR: formatDateBR(date),
       time,
       totalFormatted: formatCurrencyBRL(finalPrice),
-      depositFormatted: isClient ? formatCurrencyBRL(deposit.depositAmount) : undefined,
-      remainingFormatted: isClient ? formatCurrencyBRL(deposit.remainingAmount) : undefined,
+      depositFormatted: deposit.required ? formatCurrencyBRL(deposit.depositAmount) : undefined,
+      remainingFormatted: deposit.required ? formatCurrencyBRL(deposit.remainingAmount) : undefined,
       depositPaymentMethod: effectivePaymentMethod,
     });
 
@@ -223,8 +227,8 @@ export function MotosView({
       date,
       time,
       totalPrice: finalPrice,
-      depositAmount: isClient ? deposit.depositAmount : 0,
-      remainingAmount: isClient ? deposit.remainingAmount : finalPrice,
+      depositAmount: deposit.required ? deposit.depositAmount : 0,
+      remainingAmount: deposit.required ? deposit.remainingAmount : finalPrice,
       paymentMethod: effectivePaymentMethod,
       whatsappUrl: buildWhatsAppUrl(managementPhone || activeCustomer.phone, msg),
     });
@@ -243,8 +247,7 @@ export function MotosView({
             Lavagem de Motos
           </h1>
           <p className="text-sm text-slate-500 mt-1">
-            Escolha entre os 3 tipos de lavagem especializados para motocicletas e ajuste pela cilindrada.
-            {isClient ? ' Para concluir o agendamento pelo app, é necessário o sinal de 50%.' : ''}
+            Escolha entre os 3 tipos de lavagem especializados para motocicletas e ajuste pela cilindrada. Agendamento somente com sinal de 50% pago e tolerância de {BOOKING_ARRIVAL_TOLERANCE_MINUTES} min.
           </p>
         </div>
 
@@ -310,8 +313,7 @@ export function MotosView({
                     {formatCurrencyBRL(washPrice)}
                   </p>
                   <p className={`text-xs mt-1 tabular-nums ${selected ? 'text-slate-300' : 'text-slate-500'}`}>
-                    {selectedSize.label}
-                    {isClient ? ` · Sinal 50%: ${formatCurrencyBRL(washDeposit.depositAmount)}` : ''}
+                    {selectedSize.label} · Sinal 50%: {formatCurrencyBRL(washDeposit.depositAmount)}
                   </p>
                 </div>
 
@@ -371,7 +373,8 @@ export function MotosView({
               <strong>{formatCurrencyBRL(lastBooking.totalPrice)}</strong>
               {lastBooking.depositAmount > 0
                 ? ` · Sinal 50% pago: ${formatCurrencyBRL(lastBooking.depositAmount)} (${lastBooking.paymentMethod}) · Restante: ${formatCurrencyBRL(lastBooking.remainingAmount)}`
-                : ''}
+                : ''}{' '}
+              · <strong className="text-amber-900">Chegar até {addMinutesToTimeSlot(lastBooking.time, BOOKING_ARRIVAL_TOLERANCE_MINUTES)} ({BOOKING_ARRIVAL_TOLERANCE_MINUTES} min)</strong>
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -489,17 +492,17 @@ export function MotosView({
               </label>
             </div>
 
-            {/* 50% Deposit Payment Step (mandatory for customer portal) */}
-            {isClient ? (
+            {/* Mandatory 50% Deposit & 15-minute tolerance step */}
+            {deposit.required && (
               <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-3">
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <p className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
                       <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                      Pagamento do sinal obrigatório (50%)
+                      Agendamento somente mediante pagamento de 50%
                     </p>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Para concluir o agendamento, pague 50% agora e o restante na retirada da moto.
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      Sem efetuar o pagamento dos 50%, o agendamento não será efetuado.
                     </p>
                   </div>
                 </div>
@@ -525,6 +528,13 @@ export function MotosView({
                   </div>
                 </div>
 
+                <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2.5 text-xs text-amber-950 leading-relaxed tabular-nums">
+                  <strong>Regra de tolerância ({BOOKING_ARRIVAL_TOLERANCE_MINUTES} minutos):</strong>{' '}
+                  após o horário agendado (<strong>{time}</strong>), o cliente tem até{' '}
+                  <strong>{addMinutesToTimeSlot(time, BOOKING_ARRIVAL_TOLERANCE_MINUTES)}</strong>{' '}
+                  para chegar. Caso não compareça, <strong>perderá a vez e o dinheiro dos 50%</strong>.
+                </div>
+
                 <PaymentMethodSelector
                   value={effectivePaymentMethod}
                   onChange={setPaymentMethod}
@@ -543,17 +553,13 @@ export function MotosView({
                   <span>
                     Confirmo o pagamento do sinal de{' '}
                     <strong className="font-mono">{formatCurrencyBRL(deposit.depositAmount)}</strong>{' '}
-                    (50%) via <strong>{effectivePaymentMethod}</strong> e entendo que a gestão confirmará o horário via WhatsApp.
+                    (50%) via <strong>{effectivePaymentMethod}</strong> e ciência da tolerância de{' '}
+                    <strong>{BOOKING_ARRIVAL_TOLERANCE_MINUTES} min</strong> (após{' '}
+                    <strong className="font-mono">{addMinutesToTimeSlot(time, BOOKING_ARRIVAL_TOLERANCE_MINUTES)}</strong>
+                    , perde a vez e os 50%).
                   </span>
                 </label>
               </div>
-            ) : (
-              <PaymentMethodSelector
-                value={effectivePaymentMethod}
-                onChange={setPaymentMethod}
-                options={DEPOSIT_METHODS}
-                financialSettings={financialSettings}
-              />
             )}
 
             <label className="block">
@@ -571,11 +577,11 @@ export function MotosView({
 
             <button
               type="submit"
-              disabled={!activeCustomer || (isClient && !depositChecked)}
+              disabled={!activeCustomer || (deposit.required && !depositChecked)}
               className={`w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-lg text-sm font-semibold disabled:opacity-50 transition-colors cursor-pointer ${themePalette.primaryBtn}`}
             >
               <CheckCircle2 className="w-4 h-4" />
-              {isClient
+              {deposit.required
                 ? `Pagar sinal (${formatCurrencyBRL(deposit.depositAmount)}) e agendar`
                 : `Confirmar lavagem de moto (${formatCurrencyBRL(finalPrice)})`}
             </button>
@@ -627,6 +633,12 @@ export function MotosView({
                         ? ` · Sinal ${formatCurrencyBRL(appt.depositAmount)} pago`
                         : ''}
                     </span>
+                    {appt.noShowForfeited ? (
+                      <span className="text-[11px] font-semibold text-rose-700">
+                        Perdeu a vez (+{appt.arrivalToleranceMinutes ?? BOOKING_ARRIVAL_TOLERANCE_MINUTES} min)
+                        {appt.depositForfeited ? ' · 50% retido' : ''}
+                      </span>
+                    ) : null}
                     {onOpenReceipt && (
                       <button
                         type="button"

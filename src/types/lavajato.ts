@@ -9,6 +9,7 @@ export type NavSection =
   | 'fidelidade'
   | 'planos'
   | 'financeiro'
+  | 'estoque'
   | 'proximidade';
 
 export type AppointmentStatus =
@@ -116,6 +117,12 @@ export interface Appointment {
   depositPaid?: boolean;
   depositPaymentMethod?: PaymentMethod;
   depositPaidAt?: string;
+  /** 15-minute arrival tolerance after scheduled time; no-show forfeits slot and 50% deposit */
+  arrivalToleranceMinutes?: number;
+  arrivalDeadlineTime?: string;
+  noShowForfeited?: boolean;
+  depositForfeited?: boolean;
+  noShowAt?: string;
   managementConfirmed?: boolean;
   managementWhatsappNotifiedAt?: string;
   customerConfirmationSentAt?: string;
@@ -319,6 +326,64 @@ export interface FinancialSettings {
   };
 }
 
+export type InventoryUnit = 'un' | 'L' | 'mL' | 'kg' | 'g' | 'pct' | 'gl';
+
+export type InventoryCategory =
+  | 'Shampoos & Químicos'
+  | 'Ceras & Proteção'
+  | 'Pneus & Plásticos'
+  | 'Panos & Microfibra'
+  | 'Equipamentos & EPI'
+  | 'Outros';
+
+export type InventoryMovementType = 'entrada' | 'saida' | 'ajuste';
+
+export interface InventoryItem {
+  id: string;
+  name: string;
+  category: InventoryCategory;
+  unit: InventoryUnit;
+  quantity: number;
+  minQuantity: number;
+  unitCost: number;
+  supplier?: string;
+  notes?: string;
+  updatedAt: string;
+}
+
+export interface InventoryMovement {
+  id: string;
+  itemId: string;
+  itemName: string;
+  type: InventoryMovementType;
+  quantity: number;
+  previousQuantity: number;
+  newQuantity: number;
+  unitCost?: number;
+  reason?: string;
+  createdAt: string;
+}
+
+export interface UberPartnerGroup {
+  id: string;
+  groupName: string;
+  leaderName: string;
+  leaderPhone: string;
+  estimatedMembers: number;
+  couponCode: string;
+  discountType: 'percent' | 'fixed';
+  discountValue: number;
+  perks: string[];
+  leaderPerks: string;
+  washesTargetForLeaderFree: number;
+  leaderCommissionPerWash: number;
+  groupWashesCount: number;
+  leaderFreeWashesAvailable: number;
+  active: boolean;
+  notes?: string;
+  createdAt: string;
+}
+
 export interface AppData {
   customers: Customer[];
   appointments: Appointment[];
@@ -333,5 +398,34 @@ export interface AppData {
   extraServices: ExtraService[];
   financialEntries: FinancialEntry[];
   financialSettings: FinancialSettings;
+  inventoryItems: InventoryItem[];
+  inventoryMovements: InventoryMovement[];
+  uberGroups: UberPartnerGroup[];
   activeScreenTheme: ScreenThemeId;
 }
+
+export interface PublicQueueItem {
+  position: number;
+  status: 'Em lavagem' | 'Confirmado' | 'Pendente' | 'Concluído';
+  vehicleSummary: string;
+  plateMasked: string;
+  time: string;
+  vipFastTrack: boolean;
+  isOwnVehicle: boolean;
+  planLabel?: string;
+}
+
+export interface PublicQueueSnapshot {
+  date: string;
+  updatedAt: string;
+  rampFree: boolean;
+  activeCount: number;
+  waitingCount: number;
+  doneCount: number;
+  totalToday: number;
+  estimatedWaitMinutes: number;
+  currentWash: PublicQueueItem | null;
+  lineup: PublicQueueItem[];
+  myPosition: number | null;
+}
+
