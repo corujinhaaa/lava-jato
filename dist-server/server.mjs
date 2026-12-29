@@ -44,7 +44,8 @@ function getBrazilTimeStamp(date = /* @__PURE__ */ new Date()) {
 var SETTINGS_KEYS = [
   "loyaltySettings",
   "proximityConfig",
-  "financialSettings"
+  "financialSettings",
+  "servicePricing"
 ];
 function isValidEntityObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -251,6 +252,22 @@ var LavaJatoSqliteDb = class {
         id INTEGER PRIMARY KEY CHECK (id = 1),
         salt TEXT NOT NULL,
         hash TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS pending_pix_payments (
+        payment_id TEXT PRIMARY KEY,
+        customer_id TEXT NOT NULL,
+        expected_amount REAL NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        appointment_payload_json TEXT NOT NULL,
+        appointment_id TEXT,
+        qr_code TEXT,
+        qr_code_base64 TEXT,
+        ticket_url TEXT,
+        expires_at TEXT,
+        approved_at TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -773,7 +790,8 @@ var LavaJatoSqliteDb = class {
         partners: [],
         proximityConfig: null,
         loyaltySettings: null,
-        financialSettings: { defaultPaymentMethod: "PIX" }
+        financialSettings: { defaultPaymentMethod: "PIX" },
+        servicePricing: null
       };
     }
     const readSetting = (key) => {
@@ -781,15 +799,25 @@ var LavaJatoSqliteDb = class {
       return row?.data_json ? parseJsonSafe(row.data_json, null) : null;
     };
     const rawFin = readSetting("financialSettings");
+    const rawAccepted = isValidEntityObject(rawFin) && isValidEntityObject(rawFin.acceptedMethods) ? rawFin.acceptedMethods : null;
     const safeFin = isValidEntityObject(rawFin) ? {
       pixKeyType: rawFin.pixKeyType ?? "Telefone",
       pixKey: typeof rawFin.pixKey === "string" ? rawFin.pixKey : "",
-      pixHolderName: typeof rawFin.pixHolderName === "string" ? rawFin.pixHolderName : "",
-      pixCity: typeof rawFin.pixCity === "string" ? rawFin.pixCity : "",
-      defaultPaymentMethod: rawFin.defaultPaymentMethod ?? "PIX"
+      pixReceiverName: typeof rawFin.pixReceiverName === "string" ? rawFin.pixReceiverName : "",
+      defaultPaymentMethod: rawFin.defaultPaymentMethod ?? "PIX",
+      ...rawAccepted ? {
+        acceptedMethods: {
+          pix: rawAccepted.pix !== false,
+          creditCard: rawAccepted.creditCard !== false,
+          debitCard: rawAccepted.debitCard !== false,
+          cash: rawAccepted.cash !== false,
+          clubPlan: rawAccepted.clubPlan !== false
+        }
+      } : {}
     } : { defaultPaymentMethod: "PIX" };
     const prox = readSetting("proximityConfig");
     const loy = readSetting("loyaltySettings");
+    const pricing = readSetting("servicePricing");
     return {
       initialized: true,
       updatedAt: this.getUpdatedAt(),
@@ -798,7 +826,8 @@ var LavaJatoSqliteDb = class {
       partners: this.readCollection("partners"),
       proximityConfig: isValidEntityObject(prox) ? prox : null,
       loyaltySettings: isValidEntityObject(loy) ? loy : null,
-      financialSettings: safeFin
+      financialSettings: safeFin,
+      servicePricing: isValidEntityObject(pricing) ? pricing : null
     };
   }
   findVerifiedCustomer(phone, plate, customerId) {
@@ -839,6 +868,151 @@ var LavaJatoSqliteDb = class {
     return this.runInTransaction(() => {
       this.upsertCollectionRowInternal("appointments", appointment);
       return this.touchUpdatedAt();
+    });
+  }
+  createPendingPixPayment(input) {
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    this.db.prepare(
+      `INSERT INTO pending_pix_payments (
+           payment_id, customer_id, expected_amount, status,
+           appointment_payload_json, qr_code, qr_code_base64, ticket_url,
+           expires_at, created_at, updated_at
+         ) VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      input.paymentId,
+      input.customerId,
+      Number(input.expectedAmount.toFixed(2)),
+      JSON.stringify(input.appointmentPayload),
+      input.qrCode,
+      input.qrCodeBase64,
+      input.ticketUrl ?? null,
+      input.expiresAt ?? null,
+      now,
+      now
+    );
+  }
+  getPendingPixPayment(paymentId) {
+    const row = this.db.prepare(
+      `SELECT payment_id, customer_id, expected_amount, status,
+                appointment_payload_json, appointment_id, qr_code, qr_code_base64,
+                ticket_url, expires_at, approved_at
+         FROM pending_pix_payments
+         WHERE payment_id = ?`
+    ).get(paymentId);
+    if (!row) return null;
+    const parsed = parseJsonSafe(row.appointment_payload_json, null);
+    return {
+      paymentId: row.payment_id,
+      customerId: row.customer_id,
+      expectedAmount: Number(row.expected_amount),
+      status: row.status,
+      appointmentPayload: isValidEntityObject(parsed) ? parsed : null,
+      appointmentId: row.appointment_id,
+      qrCode: row.qr_code ?? "",
+      qrCodeBase64: row.qr_code_base64 ?? "",
+      ticketUrl: row.ticket_url,
+      expiresAt: row.expires_at,
+      approvedAt: row.approved_at
+    };
+  }
+  markPendingPixStatus(paymentId, status) {
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    this.db.prepare(
+      `UPDATE pending_pix_payments
+         SET status = ?, updated_at = ?
+         WHERE payment_id = ? AND status != 'approved'`
+    ).run(status, now, paymentId);
+  }
+  finalizeApprovedPixPayment(input) {
+    return this.runInTransaction(() => {
+      const existing = this.getPendingPixPayment(input.paymentId);
+      if (!existing) {
+        return {
+          ok: false,
+          alreadyFinalized: false,
+          reason: "not_found",
+          appointment: null,
+          updatedAt: null
+        };
+      }
+      if (existing.status === "approved" && existing.appointmentId) {
+        const apptRow = this.db.prepare("SELECT data_json FROM appointments WHERE id = ?").get(existing.appointmentId);
+        const appt = apptRow?.data_json ? parseJsonSafe(apptRow.data_json, null) : null;
+        return {
+          ok: true,
+          alreadyFinalized: true,
+          appointment: appt,
+          updatedAt: this.getUpdatedAt()
+        };
+      }
+      if (input.approvedAmount + 0.01 < existing.expectedAmount) {
+        return {
+          ok: false,
+          alreadyFinalized: false,
+          reason: "amount_mismatch",
+          appointment: null,
+          updatedAt: null
+        };
+      }
+      if (!existing.appointmentPayload) {
+        return {
+          ok: false,
+          alreadyFinalized: false,
+          reason: "invalid_payload",
+          appointment: null,
+          updatedAt: null
+        };
+      }
+      const now = input.approvedAt || (/* @__PURE__ */ new Date()).toISOString();
+      const appointment = {
+        ...existing.appointmentPayload,
+        id: input.appointmentId,
+        status: "Confirmado",
+        depositRequired: true,
+        depositPercent: 50,
+        depositAmount: existing.expectedAmount,
+        depositPaid: true,
+        depositPaymentMethod: "PIX",
+        depositPaidAt: now,
+        mercadoPagoPaymentId: input.paymentId,
+        createdAt: now
+      };
+      this.upsertCollectionRowInternal("appointments", appointment);
+      const dateStr = typeof appointment.date === "string" ? appointment.date : getBrazilDateStamp();
+      const timeStr = typeof appointment.time === "string" ? appointment.time : "";
+      const serviceStr = typeof appointment.service === "string" ? appointment.service : "Servi\xE7o";
+      const customerName = typeof appointment.customerName === "string" ? appointment.customerName : "Cliente";
+      const finEntry = {
+        id: input.financialEntryId,
+        type: "entrada",
+        category: "Sinal de Agendamento (50%)",
+        description: `Sinal 50% PIX (Mercado Pago #${input.paymentId}) \u2014 ${customerName} \xB7 ${serviceStr}${timeStr ? ` (${timeStr})` : ""}`,
+        amount: existing.expectedAmount,
+        date: getBrazilDateStamp(),
+        paymentMethod: "PIX",
+        status: "pago",
+        customerId: existing.customerId,
+        customerName,
+        referenceId: input.appointmentId,
+        notes: `Agendado para ${dateStr}${timeStr ? ` \xE0s ${timeStr}` : ""} \xB7 Confirmado automaticamente pelo Mercado Pago.`,
+        createdAt: now
+      };
+      this.upsertCollectionRowInternal("financialEntries", finEntry);
+      this.db.prepare(
+        `UPDATE pending_pix_payments
+           SET status = 'approved',
+               appointment_id = ?,
+               approved_at = ?,
+               updated_at = ?
+           WHERE payment_id = ?`
+      ).run(input.appointmentId, now, now, input.paymentId);
+      const updatedAt = this.touchUpdatedAt();
+      return {
+        ok: true,
+        alreadyFinalized: false,
+        appointment,
+        updatedAt
+      };
     });
   }
   setRadarPosition(customerId, position) {
@@ -1150,7 +1324,14 @@ var __filename = fileURLToPath(import.meta.url);
 var __dirname = path2.dirname(__filename);
 var ROOT_DIR = path2.basename(__dirname) === "dist-server" ? path2.resolve(__dirname, "..") : __dirname;
 var PORT = Number(process.env.PORT || 3e3);
-var DATA_DIR = path2.resolve(ROOT_DIR, "data");
+var HOST = process.env.HOST?.trim() || "0.0.0.0";
+var DATA_DIR = process.env.DATA_DIR?.trim() ? path2.resolve(process.env.DATA_DIR.trim()) : path2.resolve(ROOT_DIR, "data");
+var MERCADO_PAGO_ACCESS_TOKEN = process.env.MERCADO_PAGO_ACCESS_TOKEN?.trim() || "";
+var MERCADO_PAGO_WEBHOOK_SECRET = process.env.MERCADO_PAGO_WEBHOOK_SECRET?.trim() || "";
+var APP_URL = process.env.APP_URL?.trim() || "";
+function isMercadoPagoConfigured() {
+  return MERCADO_PAGO_ACCESS_TOKEN.length >= 16;
+}
 var sqliteDb = new LavaJatoSqliteDb(DATA_DIR);
 var SESSION_TTL_MS = 1e3 * 60 * 60 * 24;
 var RATE_WINDOW_MS = 1e3 * 60 * 10;
@@ -1167,6 +1348,8 @@ var ALLOWED_PAYMENT_METHODS = /* @__PURE__ */ new Set([
 var sessions = /* @__PURE__ */ new Map();
 var authAttempts = /* @__PURE__ */ new Map();
 var publicAttempts = /* @__PURE__ */ new Map();
+var paymentStatusAttempts = /* @__PURE__ */ new Map();
+var PAYMENT_STATUS_MAX_ATTEMPTS = 120;
 function isValidEntityObject2(body) {
   return Boolean(body) && typeof body === "object" && !Array.isArray(body);
 }
@@ -1272,6 +1455,9 @@ function checkRateLimit(req) {
 function checkPublicMutationRateLimit(req) {
   return checkMapRateLimit(publicAttempts, req, PUBLIC_RATE_MAX_ATTEMPTS);
 }
+function checkPaymentStatusRateLimit(req) {
+  return checkMapRateLimit(paymentStatusAttempts, req, PAYMENT_STATUS_MAX_ATTEMPTS);
+}
 function clearRateLimit(req) {
   authAttempts.delete(req.ip || "unknown");
 }
@@ -1287,6 +1473,7 @@ var cleanupTimer = setInterval(() => {
   pruneExpiredSessions();
   pruneAttemptStore(authAttempts);
   pruneAttemptStore(publicAttempts);
+  pruneAttemptStore(paymentStatusAttempts);
 }, 1e3 * 60 * 15);
 cleanupTimer.unref();
 var app = express();
@@ -1504,10 +1691,37 @@ app.post("/api/public/appointments", (req, res) => {
     return;
   }
   const bookingSource = typeof req.body.bookingSource === "string" && ALLOWED_BOOKING_SOURCES.has(req.body.bookingSource) ? req.body.bookingSource : "clube";
-  const depositPercent = typeof req.body.depositPercent === "number" && Number.isFinite(req.body.depositPercent) && req.body.depositPercent >= 0 && req.body.depositPercent <= 100 ? Math.round(req.body.depositPercent) : void 0;
-  const depositAmount = typeof req.body.depositAmount === "number" && Number.isFinite(req.body.depositAmount) && req.body.depositAmount >= 0 && req.body.depositAmount <= price + 1 ? Number(req.body.depositAmount.toFixed(2)) : void 0;
-  const remainingAmount = typeof req.body.remainingAmount === "number" && Number.isFinite(req.body.remainingAmount) && req.body.remainingAmount >= 0 && req.body.remainingAmount <= price + 1 ? Number(req.body.remainingAmount.toFixed(2)) : void 0;
-  const depositPaymentMethod = typeof req.body.depositPaymentMethod === "string" && ALLOWED_PAYMENT_METHODS.has(req.body.depositPaymentMethod) ? req.body.depositPaymentMethod : void 0;
+  const coveredByPlan = Boolean(req.body.coveredByPlan) && Boolean(customer.planId);
+  const requiresDeposit = !coveredByPlan && price > 0;
+  const expectedDeposit = requiresDeposit ? Number((price * 50 / 100).toFixed(2)) : 0;
+  const rawDepositAmount = typeof req.body.depositAmount === "number" && Number.isFinite(req.body.depositAmount) ? Number(req.body.depositAmount.toFixed(2)) : 0;
+  const depositPaidFlag = req.body.depositPaid === true;
+  const depositPaymentMethod = typeof req.body.depositPaymentMethod === "string" && ALLOWED_PAYMENT_METHODS.has(req.body.depositPaymentMethod) && req.body.depositPaymentMethod !== "Plano do Clube" ? req.body.depositPaymentMethod : void 0;
+  if (requiresDeposit) {
+    if (isMercadoPagoConfigured() && depositPaymentMethod === "PIX") {
+      res.status(402).json({
+        error: "Gere e pague o PIX autom\xE1tico do Mercado Pago para confirmar os 50% e concluir o agendamento.",
+        requiresMercadoPagoPix: true
+      });
+      return;
+    }
+    if (!depositPaidFlag || rawDepositAmount + 0.01 < expectedDeposit || !depositPaymentMethod) {
+      res.status(400).json({
+        error: `Agendamento n\xE3o efetuado: \xE9 obrigat\xF3rio pagar 50% do servi\xE7o (${expectedDeposit.toFixed(2).replace(".", ",")}) para concluir o agendamento.`
+      });
+      return;
+    }
+  }
+  const depositAmount = requiresDeposit ? Math.min(price, Math.max(expectedDeposit, rawDepositAmount)) : 0;
+  const remainingAmount = requiresDeposit ? Number(Math.max(0, price - depositAmount).toFixed(2)) : 0;
+  const addMinutesHHMM = (hhmm, mins) => {
+    const m = /^(\d{2}):(\d{2})$/.exec(hhmm);
+    if (!m) return hhmm;
+    const total = (Number(m[1]) * 60 + Number(m[2]) + mins) % 1440;
+    return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+  };
+  const arrivalToleranceMinutes = 15;
+  const arrivalDeadlineTime = addMinutesHHMM(time, arrivalToleranceMinutes);
   const apptId = `apt-${Date.now().toString(36)}-${crypto.randomBytes(3).toString("hex")}`;
   const now = (/* @__PURE__ */ new Date()).toISOString();
   const newAppointment = {
@@ -1523,13 +1737,16 @@ app.post("/api/public/appointments", (req, res) => {
     time,
     status: "Pendente",
     bookingSource,
-    coveredByPlan: Boolean(req.body.coveredByPlan),
-    depositRequired: Boolean(req.body.depositRequired),
-    depositPercent,
-    depositAmount,
+    coveredByPlan,
+    depositRequired: requiresDeposit,
+    depositPercent: requiresDeposit ? 50 : 0,
+    depositAmount: requiresDeposit ? depositAmount : 0,
     remainingAmount,
-    depositPaid: Boolean(req.body.depositPaid),
-    depositPaymentMethod,
+    depositPaid: requiresDeposit,
+    depositPaymentMethod: coveredByPlan ? "Plano do Clube" : depositPaymentMethod,
+    depositPaidAt: requiresDeposit ? now : void 0,
+    arrivalToleranceMinutes,
+    arrivalDeadlineTime,
     notes: typeof req.body.notes === "string" ? req.body.notes.slice(0, 500) : void 0,
     priorityPlanId: customer.planId ?? null,
     stampAwarded: false,
@@ -1541,6 +1758,318 @@ app.post("/api/public/appointments", (req, res) => {
   } catch (err) {
     console.error("Erro ao criar agendamento p\xFAblico:", err);
     res.status(500).json({ error: "Falha ao salvar agendamento." });
+  }
+});
+function addMinutesHHMMServer(hhmm, mins) {
+  const m = /^(\d{2}):(\d{2})$/.exec(hhmm);
+  if (!m) return hhmm;
+  const total = (Number(m[1]) * 60 + Number(m[2]) + mins) % 1440;
+  return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+}
+function getSafeWebhookUrl() {
+  if (!APP_URL) return void 0;
+  try {
+    const parsed = new URL(APP_URL);
+    if (parsed.protocol !== "https:") return void 0;
+    return `${parsed.origin}/api/webhooks/mercadopago`;
+  } catch {
+    return void 0;
+  }
+}
+function verifyMercadoPagoSignature(req, dataId) {
+  if (!MERCADO_PAGO_WEBHOOK_SECRET) return true;
+  const xSignature = req.get("x-signature") || "";
+  const xRequestId = req.get("x-request-id") || "";
+  const parts = Object.fromEntries(
+    xSignature.split(",").map((pair) => {
+      const idx = pair.indexOf("=");
+      return idx === -1 ? [pair.trim(), ""] : [pair.slice(0, idx).trim(), pair.slice(idx + 1).trim()];
+    })
+  );
+  const ts = parts.ts || "";
+  const v1 = parts.v1 || "";
+  if (!ts || !v1 || !dataId) return false;
+  const manifest = `id:${dataId};request-id:${xRequestId};ts:${ts};`;
+  const computed = crypto.createHmac("sha256", MERCADO_PAGO_WEBHOOK_SECRET).update(manifest).digest("hex");
+  return safeCompareText(computed, v1.toLowerCase());
+}
+async function fetchMercadoPagoPayment(paymentId) {
+  if (!/^\d{1,32}$/.test(paymentId) || !isMercadoPagoConfigured()) return null;
+  const res = await fetch(`https://api.mercadopago.com/v1/payments/${paymentId}`, {
+    headers: {
+      Authorization: `Bearer ${MERCADO_PAGO_ACCESS_TOKEN}`
+    }
+  });
+  if (!res.ok) return null;
+  return await res.json();
+}
+async function syncMercadoPagoPayment(paymentId) {
+  const local = sqliteDb.getPendingPixPayment(paymentId);
+  if (!local) {
+    return { status: "not_found", appointment: null, updatedAt: null };
+  }
+  if (local.status === "approved" && local.appointmentId) {
+    const finalized = sqliteDb.finalizeApprovedPixPayment({
+      paymentId,
+      approvedAmount: local.expectedAmount,
+      appointmentId: local.appointmentId,
+      financialEntryId: `fin-mp-${paymentId}`
+    });
+    return {
+      status: "approved",
+      appointment: finalized.appointment,
+      updatedAt: finalized.updatedAt
+    };
+  }
+  const remote = await fetchMercadoPagoPayment(paymentId);
+  if (!remote || typeof remote.status !== "string") {
+    return { status: local.status, appointment: null, updatedAt: null };
+  }
+  if (remote.status === "approved") {
+    const approvedAmount = typeof remote.transaction_amount === "number" && Number.isFinite(remote.transaction_amount) ? Number(remote.transaction_amount.toFixed(2)) : 0;
+    const apptId = `apt-${Date.now().toString(36)}-${crypto.randomBytes(3).toString("hex")}`;
+    const finalized = sqliteDb.finalizeApprovedPixPayment({
+      paymentId,
+      approvedAmount,
+      approvedAt: typeof remote.date_approved === "string" ? remote.date_approved : void 0,
+      appointmentId: apptId,
+      financialEntryId: `fin-mp-${paymentId}`
+    });
+    if (!finalized.ok) {
+      return {
+        status: finalized.reason === "amount_mismatch" ? "amount_mismatch" : "error",
+        appointment: null,
+        updatedAt: null
+      };
+    }
+    return {
+      status: "approved",
+      appointment: finalized.appointment,
+      updatedAt: finalized.updatedAt
+    };
+  }
+  if (remote.status !== local.status) {
+    sqliteDb.markPendingPixStatus(paymentId, remote.status);
+  }
+  return { status: remote.status, appointment: null, updatedAt: null };
+}
+app.get("/api/public/payments/config", (_req, res) => {
+  res.json({
+    mercadoPagoConfigured: isMercadoPagoConfigured()
+  });
+});
+app.post("/api/public/payments/mercadopago/pix", async (req, res) => {
+  if (!checkPublicMutationRateLimit(req)) {
+    res.status(429).json({ error: "Muitas solicita\xE7\xF5es. Aguarde alguns minutos." });
+    return;
+  }
+  if (!isMercadoPagoConfigured()) {
+    res.status(503).json({
+      error: "PIX autom\xE1tico do Mercado Pago ainda n\xE3o est\xE1 configurado no servidor."
+    });
+    return;
+  }
+  if (!isValidEntityObject2(req.body)) {
+    res.status(400).json({ error: "Dados do agendamento inv\xE1lidos." });
+    return;
+  }
+  if (!sqliteDb.isInitialized()) {
+    res.status(404).json({ error: "Cadastro n\xE3o encontrado." });
+    return;
+  }
+  const phone = typeof req.body.phone === "string" ? req.body.phone : "";
+  const plate = typeof req.body.plate === "string" ? req.body.plate : "";
+  const customerId = typeof req.body.customerId === "string" ? req.body.customerId : "";
+  const customer = sqliteDb.findVerifiedCustomer(phone, plate, customerId);
+  if (!customer || typeof customer.id !== "string") {
+    res.status(401).json({ error: "N\xE3o foi poss\xEDvel validar sua conta." });
+    return;
+  }
+  const service = typeof req.body.service === "string" ? req.body.service.trim().slice(0, 160) : "";
+  const date = typeof req.body.date === "string" ? req.body.date.trim() : "";
+  const time = typeof req.body.time === "string" ? req.body.time.trim() : "";
+  const price = typeof req.body.price === "number" && Number.isFinite(req.body.price) && req.body.price > 0 && req.body.price <= 1e4 ? Number(req.body.price.toFixed(2)) : 0;
+  if (!service || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(time) || price <= 0) {
+    res.status(400).json({ error: "Servi\xE7o, data, hor\xE1rio ou valor inv\xE1lidos." });
+    return;
+  }
+  if (sqliteDb.countPendingCustomerBookingsForDate(customer.id, date) >= 5) {
+    res.status(429).json({
+      error: "Voc\xEA j\xE1 possui 5 agendamentos pendentes para esta data. Fale com o lava jato pelo WhatsApp."
+    });
+    return;
+  }
+  const depositAmount = Number((price * 50 / 100).toFixed(2));
+  const remainingAmount = Number(Math.max(0, price - depositAmount).toFixed(2));
+  const arrivalToleranceMinutes = 15;
+  const arrivalDeadlineTime = addMinutesHHMMServer(time, arrivalToleranceMinutes);
+  const bookingSource = typeof req.body.bookingSource === "string" && ALLOWED_BOOKING_SOURCES.has(req.body.bookingSource) ? req.body.bookingSource : "clube";
+  const rawEmail = typeof customer.email === "string" ? customer.email.trim() : "";
+  const payerEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail) ? rawEmail : `cliente-${customer.id.replace(/[^a-zA-Z0-9]/g, "").slice(0, 20) || "pix"}@corujalavajato.local`;
+  const customerNameParts = String(customer.name ?? "Cliente").trim().split(/\s+/);
+  const firstName = customerNameParts[0] || "Cliente";
+  const lastName = customerNameParts.slice(1).join(" ") || "Coruja";
+  const expiresAtDate = new Date(Date.now() + 30 * 60 * 1e3);
+  const notificationUrl = getSafeWebhookUrl();
+  const idempotencyKey = crypto.randomUUID();
+  const externalRef = `coruja-${customer.id}-${Date.now()}`;
+  try {
+    const mpRes = await fetch("https://api.mercadopago.com/v1/payments", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${MERCADO_PAGO_ACCESS_TOKEN}`,
+        "X-Idempotency-Key": idempotencyKey
+      },
+      body: JSON.stringify({
+        transaction_amount: depositAmount,
+        description: `Sinal 50% - ${service} (${date} ${time})`.slice(0, 200),
+        payment_method_id: "pix",
+        external_reference: externalRef,
+        date_of_expiration: expiresAtDate.toISOString(),
+        ...notificationUrl ? { notification_url: notificationUrl } : {},
+        payer: {
+          email: payerEmail,
+          first_name: firstName,
+          last_name: lastName
+        }
+      })
+    });
+    const mpBody = await mpRes.json().catch(() => ({}));
+    if (!mpRes.ok || !mpBody.id) {
+      res.status(502).json({
+        error: "N\xE3o foi poss\xEDvel gerar o PIX no Mercado Pago agora. Tente novamente."
+      });
+      return;
+    }
+    const paymentId = String(mpBody.id);
+    const txData = mpBody.point_of_interaction?.transaction_data;
+    const qrCode = typeof txData?.qr_code === "string" ? txData.qr_code : "";
+    const qrCodeBase64 = typeof txData?.qr_code_base64 === "string" ? txData.qr_code_base64 : "";
+    const rawTicketUrl = typeof txData?.ticket_url === "string" ? txData.ticket_url : "";
+    const ticketUrl = rawTicketUrl.startsWith("https://") ? rawTicketUrl : void 0;
+    const expiresAt = typeof mpBody.date_of_expiration === "string" ? mpBody.date_of_expiration : expiresAtDate.toISOString();
+    const pendingPayload = {
+      customerId: customer.id,
+      customerName: String(customer.name ?? ""),
+      vehicleLabel: `${String(customer.vehicleModel ?? "")} \xB7 ${String(customer.vehicleColor ?? "")}`,
+      vehicleCategory: customer.vehicleCategory ?? "hatch",
+      plate: String(customer.plate ?? ""),
+      service,
+      price,
+      date,
+      time,
+      bookingSource,
+      coveredByPlan: false,
+      depositRequired: true,
+      depositPercent: 50,
+      depositAmount,
+      remainingAmount,
+      arrivalToleranceMinutes,
+      arrivalDeadlineTime,
+      notes: typeof req.body.notes === "string" ? req.body.notes.slice(0, 500) : void 0,
+      priorityPlanId: customer.planId ?? null,
+      stampAwarded: false
+    };
+    sqliteDb.createPendingPixPayment({
+      paymentId,
+      customerId: customer.id,
+      expectedAmount: depositAmount,
+      appointmentPayload: pendingPayload,
+      qrCode,
+      qrCodeBase64,
+      ticketUrl,
+      expiresAt
+    });
+    res.status(201).json({
+      ok: true,
+      paymentId,
+      amount: depositAmount,
+      remainingAmount,
+      totalPrice: price,
+      service,
+      date,
+      time,
+      arrivalDeadlineTime,
+      qrCode,
+      qrCodeBase64,
+      ticketUrl,
+      expiresAt
+    });
+  } catch (err) {
+    console.error("Erro ao criar PIX Mercado Pago:", err);
+    res.status(502).json({ error: "Falha de comunica\xE7\xE3o com o Mercado Pago." });
+  }
+});
+app.post("/api/public/payments/mercadopago/status", async (req, res) => {
+  if (!checkPaymentStatusRateLimit(req)) {
+    res.status(429).json({ error: "Muitas consultas. Aguarde instantes." });
+    return;
+  }
+  if (!isValidEntityObject2(req.body)) {
+    res.status(400).json({ error: "Dados inv\xE1lidos." });
+    return;
+  }
+  const paymentId = typeof req.body.paymentId === "string" ? req.body.paymentId.trim() : "";
+  const phone = typeof req.body.phone === "string" ? req.body.phone : "";
+  const plate = typeof req.body.plate === "string" ? req.body.plate : "";
+  const customerId = typeof req.body.customerId === "string" ? req.body.customerId : "";
+  if (!/^\d{1,32}$/.test(paymentId)) {
+    res.status(400).json({ error: "Identificador de pagamento inv\xE1lido." });
+    return;
+  }
+  const customer = sqliteDb.findVerifiedCustomer(phone, plate, customerId);
+  if (!customer || typeof customer.id !== "string") {
+    res.status(401).json({ error: "N\xE3o foi poss\xEDvel validar sua conta." });
+    return;
+  }
+  const local = sqliteDb.getPendingPixPayment(paymentId);
+  if (!local || local.customerId !== customer.id) {
+    res.status(404).json({ error: "Cobran\xE7a n\xE3o encontrada." });
+    return;
+  }
+  try {
+    const result = await syncMercadoPagoPayment(paymentId);
+    res.json({
+      ok: true,
+      paymentId,
+      status: result.status,
+      appointment: result.appointment,
+      updatedAt: result.updatedAt
+    });
+  } catch (err) {
+    console.error("Erro ao consultar status PIX Mercado Pago:", err);
+    res.status(502).json({ error: "Falha ao consultar pagamento no Mercado Pago." });
+  }
+});
+app.post("/api/webhooks/mercadopago", async (req, res) => {
+  if (!isMercadoPagoConfigured()) {
+    res.status(200).json({ ok: true, ignored: "not_configured" });
+    return;
+  }
+  const rawQueryId = req.query["data.id"] ?? req.query.id;
+  const bodyObj = isValidEntityObject2(req.body) ? req.body : {};
+  const bodyData = isValidEntityObject2(bodyObj.data) ? bodyObj.data : {};
+  const paymentId = String(rawQueryId ?? bodyData.id ?? "").trim();
+  const topic = String(req.query.type ?? req.query.topic ?? bodyObj.type ?? "").toLowerCase();
+  if (!paymentId || !/^\d{1,32}$/.test(paymentId)) {
+    res.status(200).json({ ok: true, ignored: "no_payment_id" });
+    return;
+  }
+  if (topic && topic !== "payment") {
+    res.status(200).json({ ok: true, ignored: "non_payment_topic" });
+    return;
+  }
+  if (!verifyMercadoPagoSignature(req, paymentId)) {
+    res.status(401).json({ error: "Assinatura do webhook inv\xE1lida." });
+    return;
+  }
+  try {
+    await syncMercadoPagoPayment(paymentId);
+    res.status(200).json({ ok: true });
+  } catch (err) {
+    console.error("Erro ao processar webhook Mercado Pago:", err);
+    res.status(500).json({ error: "Falha ao processar notifica\xE7\xE3o." });
   }
 });
 app.post("/api/public/customer-location", (req, res) => {
@@ -1810,8 +2339,8 @@ async function startServer() {
       res.sendFile(path2.join(distPath, "index.html"));
     });
   }
-  const server = app.listen(PORT, "0.0.0.0", () => {
-    console.log(`Coruja Lava Jato servidor (SQLite WAL) rodando em http://localhost:${PORT}`);
+  const server = app.listen(PORT, HOST, () => {
+    console.log(`Coruja Lava Jato servidor (SQLite WAL) rodando em http://${HOST === "0.0.0.0" ? "localhost" : HOST}:${PORT}`);
   });
   const gracefulShutdown = () => {
     const forceExit = setTimeout(() => {

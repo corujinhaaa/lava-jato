@@ -8,10 +8,11 @@ import {
   Sparkles,
   Users,
 } from 'lucide-react';
-import { SERVICE_OPTIONS } from '../data/seed';
+import { DEFAULT_SERVICE_PRICING } from '../data/seed';
 import type {
   Customer,
   ExtraService,
+  ServicePricingConfig,
   VehicleCategory,
 } from '../types/lavajato';
 import { formatCurrencyBRL, formatPlate } from '../utils/geo';
@@ -29,6 +30,7 @@ interface VehicleCategoriesViewProps {
   mode: 'adm' | 'cliente';
   customers: Customer[];
   extraServices: ExtraService[];
+  servicePricing?: ServicePricingConfig;
   themePalette: ScreenThemePalette;
   onOpenWalkIn?: () => void;
   onOpenUber?: () => void;
@@ -66,10 +68,15 @@ export function VehicleCategoriesView({
   mode,
   customers,
   extraServices,
+  servicePricing = DEFAULT_SERVICE_PRICING,
   themePalette,
   onOpenWalkIn,
   onOpenUber,
 }: VehicleCategoriesViewProps) {
+  const serviceOptions =
+    servicePricing.carWashes.length > 0
+      ? servicePricing.carWashes
+      : DEFAULT_SERVICE_PRICING.carWashes;
   const isAdm = mode === 'adm';
   const [selectedCategory, setSelectedCategory] = useState<VehicleCategory>('hatch');
   const [plateQuery, setPlateQuery] = useState('');
@@ -287,7 +294,10 @@ export function VehicleCategoriesView({
           <p className="text-[11px] text-white/70">Lavagem Completa nesta categoria</p>
           <p className="font-display text-3xl font-semibold tabular-nums">
             {formatCurrencyBRL(
-              calcVehiclePrice(SERVICE_OPTIONS[1].price, selectedCategory)
+              calcVehiclePrice(
+                (serviceOptions[1] ?? serviceOptions[0]).price,
+                selectedCategory
+              )
             )}
           </p>
         </div>
@@ -306,7 +316,7 @@ export function VehicleCategoriesView({
             </p>
           </div>
           <div className="divide-y divide-slate-100">
-            {SERVICE_OPTIONS.map((opt) => {
+            {serviceOptions.map((opt) => {
               const adjusted = calcVehiclePrice(opt.price, selectedCategory);
               return (
                 <div

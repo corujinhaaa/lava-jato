@@ -17,7 +17,7 @@ import {
   ShieldCheck,
   Store,
 } from 'lucide-react';
-import { SERVICE_OPTIONS, TIME_SLOTS } from '../data/seed';
+import { DEFAULT_SERVICE_PRICING, TIME_SLOTS } from '../data/seed';
 import type {
   Appointment,
   Customer,
@@ -30,6 +30,7 @@ import type {
   PaymentMethod,
   PlanTierId,
   ProximityConfig,
+  ServicePricingConfig,
   ServiceReceipt,
   SubscriptionPlan,
 } from '../types/lavajato';
@@ -95,6 +96,7 @@ interface CustomerPortalViewProps {
   radarPositions: Record<string, CustomerRadarPosition>;
   loyaltySettings: LoyaltySettings;
   financialSettings: FinancialSettings;
+  servicePricing?: ServicePricingConfig;
   onBookClubAppointment: (input: {
     customerId: string;
     service: string;
@@ -148,6 +150,7 @@ export function CustomerPortalView({
   radarPositions,
   loyaltySettings,
   financialSettings,
+  servicePricing = DEFAULT_SERVICE_PRICING,
   onBookClubAppointment,
   onBookMoto,
   onCreateWalkInOrder,
@@ -162,11 +165,16 @@ export function CustomerPortalView({
   publicAuth,
   onPublicLogout,
 }: CustomerPortalViewProps) {
+  const serviceOptions =
+    servicePricing.carWashes.length > 0
+      ? servicePricing.carWashes
+      : DEFAULT_SERVICE_PRICING.carWashes;
+  const defaultServiceOpt = serviceOptions[1] ?? serviceOptions[0];
   const today = formatTodayISO();
   const [subTab, setSubTab] = useState<
     'inicio' | 'avulso' | 'categorias' | 'uber' | 'motos' | 'agendar' | 'parceiros' | 'plano'
   >('inicio');
-  const [service, setService] = useState(SERVICE_OPTIONS[1].name);
+  const [service, setService] = useState(defaultServiceOpt.name);
   const [date, setDate] = useState(today);
   const [time, setTime] = useState('10:00');
   const [notes, setNotes] = useState('');
@@ -299,7 +307,7 @@ export function CustomerPortalView({
   const customerCategoryMeta = getVehicleCategoryMeta(customerCategory);
 
   const selectedServiceOpt =
-    SERVICE_OPTIONS.find((s) => s.name === service) ?? SERVICE_OPTIONS[1];
+    serviceOptions.find((s) => s.name === service) ?? defaultServiceOpt;
   const adjustedServicePrice = calcVehiclePrice(
     selectedServiceOpt.price,
     customerCategory
@@ -1030,7 +1038,7 @@ export function CustomerPortalView({
                 onChange={(e) => setService(e.target.value)}
                 className="w-full px-3 py-2.5 text-sm border border-slate-200 rounded-lg bg-white"
               >
-                {SERVICE_OPTIONS.map((opt) => (
+                {serviceOptions.map((opt) => (
                   <option key={opt.id} value={opt.name}>
                     {opt.name} —{' '}
                     {customer.planId
@@ -1458,6 +1466,7 @@ export function CustomerPortalView({
           extraServices={extraServices}
           proximityConfig={proximityConfig}
           financialSettings={financialSettings}
+          servicePricing={servicePricing}
           themePalette={palette}
           onCreateWalkInOrder={onCreateWalkInOrder}
           onOpenQrCard={onOpenQrCard}
@@ -1471,6 +1480,7 @@ export function CustomerPortalView({
           mode="cliente"
           customers={customers}
           extraServices={extraServices}
+          servicePricing={servicePricing}
           themePalette={palette}
           onOpenWalkIn={() => setSubTab('avulso')}
           onOpenUber={() => setSubTab('uber')}
@@ -1487,6 +1497,7 @@ export function CustomerPortalView({
           extraServices={extraServices}
           proximityConfig={proximityConfig}
           financialSettings={financialSettings}
+          servicePricing={servicePricing}
           themePalette={palette}
           onCreateWalkInOrder={onCreateWalkInOrder}
           onOpenReceipt={onOpenReceipt}
@@ -1504,6 +1515,7 @@ export function CustomerPortalView({
           appointments={appointments}
           proximityConfig={proximityConfig}
           financialSettings={financialSettings}
+          servicePricing={servicePricing}
           themePalette={palette}
           onBookMoto={onBookMoto}
           onOpenReceipt={onOpenReceipt}

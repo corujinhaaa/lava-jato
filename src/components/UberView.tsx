@@ -20,10 +20,14 @@ import type {
   FinancialSettings,
   PaymentMethod,
   ProximityConfig,
+  ServicePricingConfig,
   ServiceReceiptItem,
   UberPartnerGroup,
+  UberServicePricing,
+  UberTierId,
   VehicleCategory,
 } from '../types/lavajato';
+import { DEFAULT_SERVICE_PRICING } from '../data/seed';
 import {
   UberPartnerGroupsPanel,
   type UberGroupDraft,
@@ -46,15 +50,8 @@ import {
 } from '../utils/vehicles';
 import type { WalkInOrderPayload } from './WalkInServicesView';
 
-export type UberTierId = 'uberx' | 'comfort' | 'black';
-
-interface UberServiceOption {
-  id: string;
-  name: string;
-  description: string;
-  durationMinutes: number;
-  basePrice: number;
-}
+export type { UberTierId };
+type UberServiceOption = UberServicePricing;
 
 interface UberTierMeta {
   id: UberTierId;
@@ -168,6 +165,7 @@ interface UberViewProps {
   extraServices: ExtraService[];
   proximityConfig: ProximityConfig;
   financialSettings?: FinancialSettings;
+  servicePricing?: ServicePricingConfig;
   themePalette: ScreenThemePalette;
   uberGroups?: UberPartnerGroup[];
   onCreateWalkInOrder: (payload: WalkInOrderPayload) => void;
@@ -175,6 +173,7 @@ interface UberViewProps {
   onOpenScanner?: () => void;
   onOpenQrCard?: (customerId: string) => void;
   onOpenCategories?: () => void;
+  onEditPrices?: () => void;
   onCreateUberGroup?: (draft: UberGroupDraft) => void;
   onUpdateUberGroup?: (id: string, patch: Partial<UberPartnerGroup>) => void;
   onDeleteUberGroup?: (id: string) => void;
@@ -190,6 +189,7 @@ export function UberView({
   extraServices,
   proximityConfig,
   financialSettings,
+  servicePricing = DEFAULT_SERVICE_PRICING,
   themePalette,
   uberGroups = [],
   onCreateWalkInOrder,
@@ -197,6 +197,7 @@ export function UberView({
   onOpenScanner,
   onOpenQrCard,
   onOpenCategories,
+  onEditPrices,
   onCreateUberGroup,
   onUpdateUberGroup,
   onDeleteUberGroup,
@@ -204,10 +205,30 @@ export function UberView({
   onRedeemUberLeaderFreeWash,
 }: UberViewProps) {
   const isAdm = mode === 'adm';
+  const uberStandardPrices =
+    servicePricing.uberStandardPrices ?? DEFAULT_SERVICE_PRICING.uberStandardPrices;
+  const uberServices =
+    servicePricing.uberServices.length > 0
+      ? servicePricing.uberServices
+      : DEFAULT_SERVICE_PRICING.uberServices;
+  const uberTierPrices =
+    servicePricing.uberTierPrices ?? DEFAULT_SERVICE_PRICING.uberTierPrices;
+  const uberTiers = useMemo(
+    () => UBER_TIERS.map((t) => ({ ...t, monthlyPrice: uberTierPrices[t.id] ?? t.monthlyPrice })),
+    [uberTierPrices]
+  );
+  const uberQuickCategories = useMemo(
+    () =>
+      UBER_QUICK_CATEGORIES.map((c) => ({
+        ...c,
+        price: uberStandardPrices[c.id] ?? c.price,
+      })),
+    [uberStandardPrices]
+  );
   const [uberTab, setUberTab] = useState<'atendimento' | 'grupos'>('atendimento');
   const [selectedGroupId, setSelectedGroupId] = useState<string>('');
   const [selectedTierId, setSelectedTierId] = useState<UberTierId>('uberx');
-  const [selectedServiceId, setSelectedServiceId] = useState<string>(UBER_SERVICES[0].id);
+  const [selectedServiceId, setSelectedServiceId] = useState<string>(uberServices[0].id);
   const [selectedExtraIds, setSelectedExtraIds] = useState<string[]>([]);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('PIX');
   const [notes, setNotes] = useState('');
@@ -246,9 +267,9 @@ export function UberView({
     }
   }, [lockedCustomerId, customers]);
 
-  const activeTier = UBER_TIERS.find((t) => t.id === selectedTierId) ?? UBER_TIERS[0];
+  const activeTier = uberTiers.find((t) => t.id === selectedTierId) ?? uberTiers[0];
   const activeService =
-    UBER_SERVICES.find((s) => s.id === selectedServiceId) ?? UBER_SERVICES[0];
+    uberServices.find((s) => s.id === selectedServiceId) ?? uberServices[0];
   const categoryMeta = getVehicleCategoryMeta(selectedCategory);
 
   // Automatic identification by plate or model
@@ -263,7 +284,7 @@ export function UberView({
   );
 
   const calcUberServicePrice = (svc: UberServiceOption) =>
-    UBER_STANDARD_PRICES[selectedCategory] + svc.basePrice + activeTier.tierSurcharge;
+    (uberStandardPrices[selectedCategory] ?? 25) + svc.basePrice + activeTier.tierSurcharge;
 
   const getExtraPrice = (basePrice: number) =>
     calcVehiclePrice(basePrice, selectedCategory);
@@ -649,7 +670,7 @@ export function UberView({
               role="tablist"
               aria-label="Modalidades Uber"
             >
-          {UBER_TIERS.map((tier) => {
+          {uberTiers.map((tier) => {
             const active = selectedTierId === tier.id;
             return (
               <button
@@ -712,25 +733,37 @@ export function UberView({
                   1. Tabela Padrão {activeTier.name}
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Valor padrão Uber: <strong>Hatch {formatCurrencyBRL(25)}</strong> ·{' '}
-                  <strong>SUV {formatCurrencyBRL(40)}</strong> ·{' '}
-                  <strong>Picape {formatCurrencyBRL(60)}</strong>. Porte atual:{' '}
+                  Valor padrão Uber:{' '}
+                  <strong>Hatch {formatCurrencyBRL(uberStandardPrices.hatch)}</strong> ·{' '}
+                  <strong>SUV {formatCurrencyBRL(uberStandardPrices.suv)}</strong> ·{' '}
+                  <strong>Picape {formatCurrencyBRL(uberStandardPrices.picape)}</strong>. Porte atual:{' '}
                   <strong className="text-slate-700">{categoryMeta.shortLabel}</strong>.
                 </p>
               </div>
-              {onOpenCategories && (
-                <button
-                  type="button"
-                  onClick={onOpenCategories}
-                  className="text-xs font-semibold text-slate-700 underline hover:text-slate-900 cursor-pointer"
-                >
-                  Ver tabela por carro
-                </button>
-              )}
+              <div className="flex items-center gap-3">
+                {isAdm && onEditPrices && (
+                  <button
+                    type="button"
+                    onClick={onEditPrices}
+                    className="text-xs font-semibold text-slate-900 underline hover:text-slate-700 cursor-pointer"
+                  >
+                    Editar preços
+                  </button>
+                )}
+                {onOpenCategories && (
+                  <button
+                    type="button"
+                    onClick={onOpenCategories}
+                    className="text-xs font-semibold text-slate-700 underline hover:text-slate-900 cursor-pointer"
+                  >
+                    Ver tabela por carro
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="grid grid-cols-3 gap-2">
-              {UBER_QUICK_CATEGORIES.map((cat) => {
+              {uberQuickCategories.map((cat) => {
                 const active =
                   selectedCategory === cat.id ||
                   (cat.id === 'hatch' && selectedCategory === 'seda') ||
@@ -756,7 +789,7 @@ export function UberView({
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {UBER_SERVICES.map((opt) => {
+              {uberServices.map((opt) => {
                 const selected = selectedServiceId === opt.id;
                 const price = calcUberServicePrice(opt);
                 return (
@@ -1048,7 +1081,7 @@ export function UberView({
                               >
                                 Sugestão para este modelo:{' '}
                                 {
-                                  UBER_TIERS.find((t) => t.id === vehicleDetection.uberHint)
+                                  uberTiers.find((t) => t.id === vehicleDetection.uberHint)
                                     ?.name
                                 }
                               </button>

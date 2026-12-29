@@ -1,0 +1,42 @@
+services:
+  app:
+    build: .
+    container_name: coruja-lavajato
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      HOST: 0.0.0.0
+      DATA_DIR: /app/data
+      ADMIN_PASSCODE: ${ADMIN_PASSCODE:-}
+      APP_URL: ${APP_URL:-http://localhost:3000}
+      MERCADO_PAGO_ACCESS_TOKEN: ${MERCADO_PAGO_ACCESS_TOKEN:-}
+      MERCADO_PAGO_WEBHOOK_SECRET: ${MERCADO_PAGO_WEBHOOK_SECRET:-}
+    ports:
+      # Mantém acessível apenas localmente (use o perfil "https" ou Cloudflare Tunnel/Tailscale para externo)
+      - "127.0.0.1:3000:3000"
+    volumes:
+      # Todos os dados (SQLite + backups) ficam salvos diretamente nesta pasta do seu computador/VPS
+      - ./data:/app/data
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: coruja-caddy-https
+    profiles: ["https"]
+    restart: unless-stopped
+    depends_on:
+      - app
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

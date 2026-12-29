@@ -13,7 +13,18 @@ const ROOT_DIR =
   path.basename(__dirname) === 'dist-server' ? path.resolve(__dirname, '..') : __dirname;
 
 const PORT = Number(process.env.PORT || 3000);
-const DATA_DIR = path.resolve(ROOT_DIR, 'data');
+const HOST = process.env.HOST?.trim() || '0.0.0.0';
+const DATA_DIR = process.env.DATA_DIR?.trim()
+  ? path.resolve(process.env.DATA_DIR.trim())
+  : path.resolve(ROOT_DIR, 'data');
+
+const MERCADO_PAGO_ACCESS_TOKEN = process.env.MERCADO_PAGO_ACCESS_TOKEN?.trim() || '';
+const MERCADO_PAGO_WEBHOOK_SECRET = process.env.MERCADO_PAGO_WEBHOOK_SECRET?.trim() || '';
+const APP_URL = process.env.APP_URL?.trim() || '';
+
+function isMercadoPagoConfigured(): boolean {
+  return MERCADO_PAGO_ACCESS_TOKEN.length >= 16;
+}
 
 const sqliteDb = new LavaJatoSqliteDb(DATA_DIR);
 
@@ -38,6 +49,8 @@ const ALLOWED_PAYMENT_METHODS = new Set([
 const sessions = new Map<string, SessionRecord>();
 const authAttempts = new Map<string, number[]>();
 const publicAttempts = new Map<string, number[]>();
+const paymentStatusAttempts = new Map<string, number[]>();
+const PAYMENT_STATUS_MAX_ATTEMPTS = 120;
 
 function isValidEntityObject(body: unknown): body is Record<string, unknown> {
   return Boolean(body) && typeof body === 'object' && !Array.isArray(body);
@@ -164,6 +177,10 @@ function checkPublicMutationRateLimit(req: Request): boolean {
   return checkMapRateLimit(publicAttempts, req, PUBLIC_RATE_MAX_ATTEMPTS);
 }
 
+function checkPaymentStatusRateLimit(req: Request): boolean {
+  return checkMapRateLimit(paymentStatusAttempts, req, PAYMENT_STATUS_MAX_ATTEMPTS);
+}
+
 function clearRateLimit(req: Request): void {
   authAttempts.delete(req.ip || 'unknown');
 }
@@ -181,6 +198,7 @@ const cleanupTimer = setInterval(() => {
   pruneExpiredSessions();
   pruneAttemptStore(authAttempts);
   pruneAttemptStore(publicAttempts);
+  pruneAttemptStore(paymentStatusAttempts);
 }, 1000 * 60 * 15);
 cleanupTimer.unref();
 
@@ -475,6 +493,13 @@ app.post('/api/public/appointments', (req: Request, res: Response) => {
       : undefined;
 
   if (requiresDeposit) {
+    if (isMercadoPagoConfigured() && depositPaymentMethod === 'PIX') {
+      res.status(402).json({
+        error: 'Gere e pague o PIX automático do Mercado Pago para confirmar os 50% e concluir o agendamento.',
+        requiresMercadoPagoPix: true,
+      });
+      return;
+    }
     if (!depositPaidFlag || rawDepositAmount + 0.01 < expectedDeposit || !depositPaymentMethod) {
       res.status(400).json({
         error: `Agendamento não efetuado: é obrigatório pagar 50% do serviço (${expectedDeposit.toFixed(2).replace('.', ',')}) para concluir o agendamento.`,
@@ -537,6 +562,396 @@ app.post('/api/public/appointments', (req: Request, res: Response) => {
   } catch (err) {
     console.error('Erro ao criar agendamento público:', err);
     res.status(500).json({ error: 'Falha ao salvar agendamento.' });
+  }
+});
+
+// =========================================================================
+// Mercado Pago — Confirmação automática do sinal de 50% via PIX
+// =========================================================================
+
+function addMinutesHHMMServer(hhmm: string, mins: number): string {
+  const m = /^(\d{2}):(\d{2})$/.exec(hhmm);
+  if (!m) return hhmm;
+  const total = (Number(m[1]) * 60 + Number(m[2]) + mins) % 1440;
+  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+}
+
+function getSafeWebhookUrl(): string | undefined {
+  if (!APP_URL) return undefined;
+  try {
+    const parsed = new URL(APP_URL);
+    if (parsed.protocol !== 'https:') return undefined;
+    return `${parsed.origin}/api/webhooks/mercadopago`;
+  } catch {
+    return undefined;
+  }
+}
+
+function verifyMercadoPagoSignature(req: Request, dataId: string): boolean {
+  if (!MERCADO_PAGO_WEBHOOK_SECRET) return true;
+  const xSignature = req.get('x-signature') || '';
+  const xRequestId = req.get('x-request-id') || '';
+  const parts = Object.fromEntries(
+    xSignature.split(',').map((pair) => {
+      const idx = pair.indexOf('=');
+      return idx === -1
+        ? [pair.trim(), '']
+        : [pair.slice(0, idx).trim(), pair.slice(idx + 1).trim()];
+    })
+  );
+  const ts = parts.ts || '';
+  const v1 = parts.v1 || '';
+  if (!ts || !v1 || !dataId) return false;
+  const manifest = `id:${dataId};request-id:${xRequestId};ts:${ts};`;
+  const computed = crypto
+    .createHmac('sha256', MERCADO_PAGO_WEBHOOK_SECRET)
+    .update(manifest)
+    .digest('hex');
+  return safeCompareText(computed, v1.toLowerCase());
+}
+
+interface MercadoPagoPaymentResponse {
+  id?: number | string;
+  status?: string;
+  transaction_amount?: number;
+  date_approved?: string | null;
+  date_of_expiration?: string | null;
+  point_of_interaction?: {
+    transaction_data?: {
+      qr_code?: string;
+      qr_code_base64?: string;
+      ticket_url?: string;
+    };
+  };
+}
+
+async function fetchMercadoPagoPayment(
+  paymentId: string
+): Promise<MercadoPagoPaymentResponse | null> {
+  if (!/^\d{1,32}$/.test(paymentId) || !isMercadoPagoConfigured()) return null;
+  const res = await fetch(`https://api.mercadopago.com/v1/payments/${paymentId}`, {
+    headers: {
+      Authorization: `Bearer ${MERCADO_PAGO_ACCESS_TOKEN}`,
+    },
+  });
+  if (!res.ok) return null;
+  return (await res.json()) as MercadoPagoPaymentResponse;
+}
+
+async function syncMercadoPagoPayment(paymentId: string): Promise<{
+  status: string;
+  appointment: Record<string, unknown> | null;
+  updatedAt: string | null;
+}> {
+  const local = sqliteDb.getPendingPixPayment(paymentId);
+  if (!local) {
+    return { status: 'not_found', appointment: null, updatedAt: null };
+  }
+  if (local.status === 'approved' && local.appointmentId) {
+    const finalized = sqliteDb.finalizeApprovedPixPayment({
+      paymentId,
+      approvedAmount: local.expectedAmount,
+      appointmentId: local.appointmentId,
+      financialEntryId: `fin-mp-${paymentId}`,
+    });
+    return {
+      status: 'approved',
+      appointment: finalized.appointment,
+      updatedAt: finalized.updatedAt,
+    };
+  }
+
+  const remote = await fetchMercadoPagoPayment(paymentId);
+  if (!remote || typeof remote.status !== 'string') {
+    return { status: local.status, appointment: null, updatedAt: null };
+  }
+
+  if (remote.status === 'approved') {
+    const approvedAmount =
+      typeof remote.transaction_amount === 'number' &&
+      Number.isFinite(remote.transaction_amount)
+        ? Number(remote.transaction_amount.toFixed(2))
+        : 0;
+    const apptId = `apt-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+    const finalized = sqliteDb.finalizeApprovedPixPayment({
+      paymentId,
+      approvedAmount,
+      approvedAt:
+        typeof remote.date_approved === 'string' ? remote.date_approved : undefined,
+      appointmentId: apptId,
+      financialEntryId: `fin-mp-${paymentId}`,
+    });
+    if (!finalized.ok) {
+      return {
+        status: finalized.reason === 'amount_mismatch' ? 'amount_mismatch' : 'error',
+        appointment: null,
+        updatedAt: null,
+      };
+    }
+    return {
+      status: 'approved',
+      appointment: finalized.appointment,
+      updatedAt: finalized.updatedAt,
+    };
+  }
+
+  if (remote.status !== local.status) {
+    sqliteDb.markPendingPixStatus(paymentId, remote.status);
+  }
+  return { status: remote.status, appointment: null, updatedAt: null };
+}
+
+app.get('/api/public/payments/config', (_req: Request, res: Response) => {
+  res.json({
+    mercadoPagoConfigured: isMercadoPagoConfigured(),
+  });
+});
+
+app.post('/api/public/payments/mercadopago/pix', async (req: Request, res: Response) => {
+  if (!checkPublicMutationRateLimit(req)) {
+    res.status(429).json({ error: 'Muitas solicitações. Aguarde alguns minutos.' });
+    return;
+  }
+  if (!isMercadoPagoConfigured()) {
+    res.status(503).json({
+      error: 'PIX automático do Mercado Pago ainda não está configurado no servidor.',
+    });
+    return;
+  }
+  if (!isValidEntityObject(req.body)) {
+    res.status(400).json({ error: 'Dados do agendamento inválidos.' });
+    return;
+  }
+  if (!sqliteDb.isInitialized()) {
+    res.status(404).json({ error: 'Cadastro não encontrado.' });
+    return;
+  }
+
+  const phone = typeof req.body.phone === 'string' ? req.body.phone : '';
+  const plate = typeof req.body.plate === 'string' ? req.body.plate : '';
+  const customerId = typeof req.body.customerId === 'string' ? req.body.customerId : '';
+  const customer = sqliteDb.findVerifiedCustomer(phone, plate, customerId);
+  if (!customer || typeof customer.id !== 'string') {
+    res.status(401).json({ error: 'Não foi possível validar sua conta.' });
+    return;
+  }
+
+  const service =
+    typeof req.body.service === 'string' ? req.body.service.trim().slice(0, 160) : '';
+  const date = typeof req.body.date === 'string' ? req.body.date.trim() : '';
+  const time = typeof req.body.time === 'string' ? req.body.time.trim() : '';
+  const price =
+    typeof req.body.price === 'number' &&
+    Number.isFinite(req.body.price) &&
+    req.body.price > 0 &&
+    req.body.price <= 10000
+      ? Number(req.body.price.toFixed(2))
+      : 0;
+  if (!service || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(time) || price <= 0) {
+    res.status(400).json({ error: 'Serviço, data, horário ou valor inválidos.' });
+    return;
+  }
+  if (sqliteDb.countPendingCustomerBookingsForDate(customer.id, date) >= 5) {
+    res.status(429).json({
+      error: 'Você já possui 5 agendamentos pendentes para esta data. Fale com o lava jato pelo WhatsApp.',
+    });
+    return;
+  }
+
+  const depositAmount = Number(((price * 50) / 100).toFixed(2));
+  const remainingAmount = Number(Math.max(0, price - depositAmount).toFixed(2));
+  const arrivalToleranceMinutes = 15;
+  const arrivalDeadlineTime = addMinutesHHMMServer(time, arrivalToleranceMinutes);
+  const bookingSource =
+    typeof req.body.bookingSource === 'string' &&
+    ALLOWED_BOOKING_SOURCES.has(req.body.bookingSource)
+      ? req.body.bookingSource
+      : 'clube';
+  const rawEmail = typeof customer.email === 'string' ? customer.email.trim() : '';
+  const payerEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)
+    ? rawEmail
+    : `cliente-${customer.id.replace(/[^a-zA-Z0-9]/g, '').slice(0, 20) || 'pix'}@corujalavajato.local`;
+  const customerNameParts = String(customer.name ?? 'Cliente').trim().split(/\s+/);
+  const firstName = customerNameParts[0] || 'Cliente';
+  const lastName = customerNameParts.slice(1).join(' ') || 'Coruja';
+  const expiresAtDate = new Date(Date.now() + 30 * 60 * 1000);
+  const notificationUrl = getSafeWebhookUrl();
+  const idempotencyKey = crypto.randomUUID();
+  const externalRef = `coruja-${customer.id}-${Date.now()}`;
+
+  try {
+    const mpRes = await fetch('https://api.mercadopago.com/v1/payments', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${MERCADO_PAGO_ACCESS_TOKEN}`,
+        'X-Idempotency-Key': idempotencyKey,
+      },
+      body: JSON.stringify({
+        transaction_amount: depositAmount,
+        description: `Sinal 50% - ${service} (${date} ${time})`.slice(0, 200),
+        payment_method_id: 'pix',
+        external_reference: externalRef,
+        date_of_expiration: expiresAtDate.toISOString(),
+        ...(notificationUrl ? { notification_url: notificationUrl } : {}),
+        payer: {
+          email: payerEmail,
+          first_name: firstName,
+          last_name: lastName,
+        },
+      }),
+    });
+
+    const mpBody = (await mpRes.json().catch(() => ({}))) as MercadoPagoPaymentResponse & {
+      message?: string;
+    };
+    if (!mpRes.ok || !mpBody.id) {
+      res.status(502).json({
+        error: 'Não foi possível gerar o PIX no Mercado Pago agora. Tente novamente.',
+      });
+      return;
+    }
+
+    const paymentId = String(mpBody.id);
+    const txData = mpBody.point_of_interaction?.transaction_data;
+    const qrCode = typeof txData?.qr_code === 'string' ? txData.qr_code : '';
+    const qrCodeBase64 =
+      typeof txData?.qr_code_base64 === 'string' ? txData.qr_code_base64 : '';
+    const rawTicketUrl = typeof txData?.ticket_url === 'string' ? txData.ticket_url : '';
+    const ticketUrl = rawTicketUrl.startsWith('https://') ? rawTicketUrl : undefined;
+    const expiresAt =
+      typeof mpBody.date_of_expiration === 'string'
+        ? mpBody.date_of_expiration
+        : expiresAtDate.toISOString();
+
+    const pendingPayload: Record<string, unknown> = {
+      customerId: customer.id,
+      customerName: String(customer.name ?? ''),
+      vehicleLabel: `${String(customer.vehicleModel ?? '')} · ${String(customer.vehicleColor ?? '')}`,
+      vehicleCategory: customer.vehicleCategory ?? 'hatch',
+      plate: String(customer.plate ?? ''),
+      service,
+      price,
+      date,
+      time,
+      bookingSource,
+      coveredByPlan: false,
+      depositRequired: true,
+      depositPercent: 50,
+      depositAmount,
+      remainingAmount,
+      arrivalToleranceMinutes,
+      arrivalDeadlineTime,
+      notes: typeof req.body.notes === 'string' ? req.body.notes.slice(0, 500) : undefined,
+      priorityPlanId: customer.planId ?? null,
+      stampAwarded: false,
+    };
+
+    sqliteDb.createPendingPixPayment({
+      paymentId,
+      customerId: customer.id,
+      expectedAmount: depositAmount,
+      appointmentPayload: pendingPayload,
+      qrCode,
+      qrCodeBase64,
+      ticketUrl,
+      expiresAt,
+    });
+
+    res.status(201).json({
+      ok: true,
+      paymentId,
+      amount: depositAmount,
+      remainingAmount,
+      totalPrice: price,
+      service,
+      date,
+      time,
+      arrivalDeadlineTime,
+      qrCode,
+      qrCodeBase64,
+      ticketUrl,
+      expiresAt,
+    });
+  } catch (err) {
+    console.error('Erro ao criar PIX Mercado Pago:', err);
+    res.status(502).json({ error: 'Falha de comunicação com o Mercado Pago.' });
+  }
+});
+
+app.post('/api/public/payments/mercadopago/status', async (req: Request, res: Response) => {
+  if (!checkPaymentStatusRateLimit(req)) {
+    res.status(429).json({ error: 'Muitas consultas. Aguarde instantes.' });
+    return;
+  }
+  if (!isValidEntityObject(req.body)) {
+    res.status(400).json({ error: 'Dados inválidos.' });
+    return;
+  }
+  const paymentId = typeof req.body.paymentId === 'string' ? req.body.paymentId.trim() : '';
+  const phone = typeof req.body.phone === 'string' ? req.body.phone : '';
+  const plate = typeof req.body.plate === 'string' ? req.body.plate : '';
+  const customerId = typeof req.body.customerId === 'string' ? req.body.customerId : '';
+  if (!/^\d{1,32}$/.test(paymentId)) {
+    res.status(400).json({ error: 'Identificador de pagamento inválido.' });
+    return;
+  }
+  const customer = sqliteDb.findVerifiedCustomer(phone, plate, customerId);
+  if (!customer || typeof customer.id !== 'string') {
+    res.status(401).json({ error: 'Não foi possível validar sua conta.' });
+    return;
+  }
+  const local = sqliteDb.getPendingPixPayment(paymentId);
+  if (!local || local.customerId !== customer.id) {
+    res.status(404).json({ error: 'Cobrança não encontrada.' });
+    return;
+  }
+
+  try {
+    const result = await syncMercadoPagoPayment(paymentId);
+    res.json({
+      ok: true,
+      paymentId,
+      status: result.status,
+      appointment: result.appointment,
+      updatedAt: result.updatedAt,
+    });
+  } catch (err) {
+    console.error('Erro ao consultar status PIX Mercado Pago:', err);
+    res.status(502).json({ error: 'Falha ao consultar pagamento no Mercado Pago.' });
+  }
+});
+
+app.post('/api/webhooks/mercadopago', async (req: Request, res: Response) => {
+  if (!isMercadoPagoConfigured()) {
+    res.status(200).json({ ok: true, ignored: 'not_configured' });
+    return;
+  }
+  const rawQueryId = req.query['data.id'] ?? req.query.id;
+  const bodyObj = isValidEntityObject(req.body) ? req.body : {};
+  const bodyData = isValidEntityObject(bodyObj.data) ? bodyObj.data : {};
+  const paymentId = String(rawQueryId ?? bodyData.id ?? '').trim();
+  const topic = String(req.query.type ?? req.query.topic ?? bodyObj.type ?? '').toLowerCase();
+
+  if (!paymentId || !/^\d{1,32}$/.test(paymentId)) {
+    res.status(200).json({ ok: true, ignored: 'no_payment_id' });
+    return;
+  }
+  if (topic && topic !== 'payment') {
+    res.status(200).json({ ok: true, ignored: 'non_payment_topic' });
+    return;
+  }
+  if (!verifyMercadoPagoSignature(req, paymentId)) {
+    res.status(401).json({ error: 'Assinatura do webhook inválida.' });
+    return;
+  }
+
+  try {
+    await syncMercadoPagoPayment(paymentId);
+    res.status(200).json({ ok: true });
+  } catch (err) {
+    console.error('Erro ao processar webhook Mercado Pago:', err);
+    res.status(500).json({ error: 'Falha ao processar notificação.' });
   }
 });
 
@@ -838,8 +1253,8 @@ async function startServer(): Promise<void> {
     });
   }
 
-  const server = app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Coruja Lava Jato servidor (SQLite WAL) rodando em http://localhost:${PORT}`);
+  const server = app.listen(PORT, HOST, () => {
+    console.log(`Coruja Lava Jato servidor (SQLite WAL) rodando em http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
   });
 
   const gracefulShutdown = () => {

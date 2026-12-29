@@ -10,11 +10,10 @@ import {
 } from 'lucide-react';
 import { PaymentMethodSelector } from './ui/PaymentMethodSelector';
 import {
+  DEFAULT_SERVICE_PRICING,
   MOTO_SIZE_OPTIONS,
-  MOTO_WASH_TYPES,
   TIME_SLOTS,
   type MotoSizeId,
-  type MotoWashType,
 } from '../data/seed';
 import type {
   Appointment,
@@ -22,6 +21,7 @@ import type {
   FinancialSettings,
   PaymentMethod,
   ProximityConfig,
+  ServicePricingConfig,
 } from '../types/lavajato';
 import {
   buildWhatsAppUrl,
@@ -64,14 +64,20 @@ interface MotosViewProps {
   appointments: Appointment[];
   proximityConfig: ProximityConfig;
   financialSettings: FinancialSettings;
+  servicePricing?: ServicePricingConfig;
   themePalette: ScreenThemePalette;
   onBookMoto: (payload: MotoBookingPayload) => void;
   onOpenReceipt?: (appointmentId: string) => void;
+  onEditPrices?: () => void;
 }
 
-function calcMotoPrice(basePrice: number, sizeId: MotoSizeId): number {
-  const size = MOTO_SIZE_OPTIONS.find((s) => s.id === sizeId) ?? MOTO_SIZE_OPTIONS[0];
-  return Math.round(basePrice * size.multiplier);
+function calcMotoPrice(
+  basePrice: number,
+  sizeId: MotoSizeId,
+  multipliers: Record<MotoSizeId, number>
+): number {
+  const mult = multipliers[sizeId] ?? 1;
+  return Math.round(basePrice * mult);
 }
 
 const DEPOSIT_METHODS: PaymentMethod[] = [
@@ -88,14 +94,20 @@ export function MotosView({
   appointments,
   proximityConfig,
   financialSettings,
+  servicePricing = DEFAULT_SERVICE_PRICING,
   themePalette,
   onBookMoto,
   onOpenReceipt,
+  onEditPrices,
 }: MotosViewProps) {
   const today = formatTodayISO();
   const isClient = mode === 'cliente';
+  const motoWashes = servicePricing.motoWashes.length
+    ? servicePricing.motoWashes
+    : DEFAULT_SERVICE_PRICING.motoWashes;
+  const motoMultipliers = servicePricing.motoSizeMultipliers ?? DEFAULT_SERVICE_PRICING.motoSizeMultipliers;
 
-  const [selectedWashId, setSelectedWashId] = useState<MotoWashType['id']>('detalhada');
+  const [selectedWashId, setSelectedWashId] = useState<'simples' | 'detalhada' | 'premium'>('detalhada');
   const [sizeId, setSizeId] = useState<MotoSizeId>('baixa');
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>(
     lockedCustomerId ?? customers[0]?.id ?? ''
@@ -147,10 +159,10 @@ export function MotosView({
     null;
 
   const selectedWash =
-    MOTO_WASH_TYPES.find((w) => w.id === selectedWashId) ?? MOTO_WASH_TYPES[1];
+    motoWashes.find((w) => w.id === selectedWashId) ?? motoWashes[1] ?? motoWashes[0];
   const selectedSize =
     MOTO_SIZE_OPTIONS.find((s) => s.id === sizeId) ?? MOTO_SIZE_OPTIONS[0];
-  const finalPrice = calcMotoPrice(selectedWash.basePrice, sizeId);
+  const finalPrice = calcMotoPrice(selectedWash.basePrice, sizeId, motoMultipliers);
   const deposit = calcBookingDeposit(finalPrice, false);
   const managementPhone = proximityConfig.managementPhone?.replace(/\D/g, '') || '';
 
@@ -248,6 +260,18 @@ export function MotosView({
           </h1>
           <p className="text-sm text-slate-500 mt-1">
             Escolha entre os 3 tipos de lavagem especializados para motocicletas e ajuste pela cilindrada. Agendamento somente com sinal de 50% pago e tolerância de {BOOKING_ARRIVAL_TOLERANCE_MINUTES} min.
+            {!isClient && onEditPrices && (
+              <>
+                {' '}
+                <button
+                  type="button"
+                  onClick={onEditPrices}
+                  className="font-semibold text-slate-800 underline hover:text-slate-950 cursor-pointer"
+                >
+                  Editar preços
+                </button>
+              </>
+            )}
           </p>
         </div>
 
@@ -272,8 +296,8 @@ export function MotosView({
 
       {/* 3 Wash Types Showcase */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 items-stretch">
-        {MOTO_WASH_TYPES.map((wash, idx) => {
-          const washPrice = calcMotoPrice(wash.basePrice, sizeId);
+        {motoWashes.map((wash, idx) => {
+          const washPrice = calcMotoPrice(wash.basePrice, sizeId, motoMultipliers);
           const washDeposit = calcBookingDeposit(washPrice, false);
           const selected = selectedWashId === wash.id;
           const isFeatured = wash.id === 'detalhada';

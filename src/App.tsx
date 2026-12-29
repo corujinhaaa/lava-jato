@@ -51,6 +51,10 @@ import { ShareAppModal } from './components/ShareAppModal';
 import { AnimatedOwlLogo } from './components/ui/AnimatedOwlLogo';
 import { OfflineIndicator } from './components/ui/OfflineIndicator';
 import { PWAInstallButton } from './components/ui/PWAInstallButton';
+import {
+  MercadoPagoPixModal,
+  type ActiveMercadoPagoPix,
+} from './components/MercadoPagoPixModal';
 import { MotosView, type MotoBookingPayload } from './components/MotosView';
 import { UberView } from './components/UberView';
 import { VehicleCategoriesView } from './components/VehicleCategoriesView';
@@ -58,7 +62,12 @@ import {
   WalkInServicesView,
   type WalkInOrderPayload,
 } from './components/WalkInServicesView';
-import { createSeedData, getDefaultBreakdownForService } from './data/seed';
+import type { PricingEditorTab } from './components/ServicePricingEditor';
+import {
+  createSeedData,
+  DEFAULT_SERVICE_PRICING,
+  getDefaultBreakdownForService,
+} from './data/seed';
 import type {
   AppData,
   Appointment,
@@ -80,6 +89,7 @@ import type {
   PlanTierId,
   ProximityConfig,
   ScreenThemeId,
+  ServicePricingConfig,
   ServiceReceipt,
   SubscriptionPlan,
   UberPartnerGroup,
@@ -299,7 +309,41 @@ function hydrateAppData(raw: Partial<AppData> | null | undefined): AppData {
     uberGroups: Array.isArray(raw.uberGroups)
       ? raw.uberGroups
       : seed.uberGroups,
+    servicePricing: mergeServicePricing(raw.servicePricing),
     activeScreenTheme: raw.activeScreenTheme ?? 'gestao',
+  };
+}
+
+function mergeServicePricing(
+  raw: Partial<ServicePricingConfig> | null | undefined
+): ServicePricingConfig {
+  const def = DEFAULT_SERVICE_PRICING;
+  if (!raw || typeof raw !== 'object') return def;
+  return {
+    carWashes:
+      Array.isArray(raw.carWashes) && raw.carWashes.length > 0
+        ? raw.carWashes
+        : def.carWashes,
+    uberStandardPrices: {
+      ...def.uberStandardPrices,
+      ...(raw.uberStandardPrices ?? {}),
+    },
+    uberServices:
+      Array.isArray(raw.uberServices) && raw.uberServices.length > 0
+        ? raw.uberServices
+        : def.uberServices,
+    uberTierPrices: {
+      ...def.uberTierPrices,
+      ...(raw.uberTierPrices ?? {}),
+    },
+    motoWashes:
+      Array.isArray(raw.motoWashes) && raw.motoWashes.length > 0
+        ? raw.motoWashes
+        : def.motoWashes,
+    motoSizeMultipliers: {
+      ...def.motoSizeMultipliers,
+      ...(raw.motoSizeMultipliers ?? {}),
+    },
   };
 }
 
@@ -338,6 +382,9 @@ export default function App() {
 
   // Public customer portal state (used on /cliente when not logged in as admin)
   const [publicSession, setPublicSession] = useState<PublicCustomerSession | null>(null);
+  const [pricingEditorTab, setPricingEditorTab] = useState<PricingEditorTab>('carros');
+  const [mercadoPagoConfigured, setMercadoPagoConfigured] = useState(false);
+  const [activePixPayment, setActivePixPayment] = useState<ActiveMercadoPagoPix | null>(null);
   const [publicPortalMeta, setPublicPortalMeta] = useState<{
     plans: SubscriptionPlan[];
     extraServices: ExtraService[];
@@ -345,6 +392,7 @@ export default function App() {
     proximityConfig: ProximityConfig | null;
     loyaltySettings: LoyaltySettings | null;
     financialSettings: Partial<FinancialSettings> | null;
+    servicePricing: Partial<ServicePricingConfig> | null;
   } | null>(null);
 
   // Sync & offline queue state
@@ -426,6 +474,7 @@ export default function App() {
           proximityConfig: ProximityConfig | null;
           loyaltySettings: LoyaltySettings | null;
           financialSettings: Partial<FinancialSettings> | null;
+          servicePricing: Partial<ServicePricingConfig> | null;
         };
       })
       .then((info) => {
@@ -437,11 +486,21 @@ export default function App() {
             proximityConfig: info.proximityConfig,
             loyaltySettings: info.loyaltySettings,
             financialSettings: info.financialSettings,
+            servicePricing: info.servicePricing ?? null,
           });
         }
       })
       .catch(() => {
         // Fallback to bundled defaults offline
+      });
+
+    fetch('/api/public/payments/config')
+      .then(async (res) => (res.ok ? ((await res.json()) as { mercadoPagoConfigured?: boolean }) : null))
+      .then((cfg) => {
+        if (active && cfg) setMercadoPagoConfigured(Boolean(cfg.mercadoPagoConfigured));
+      })
+      .catch(() => {
+        // Keep false when offline
       });
 
     return () => {
@@ -2159,6 +2218,27 @@ export default function App() {
     showToast('Configurações financeiras salvas', 'Metas, taxas e recebimentos atualizados.');
   };
 
+  const handleUpdateServicePricing = (next: ServicePricingConfig) => {
+    setData((prev) => ({
+      ...prev,
+      servicePricing: next,
+    }));
+    showToast(
+      'Tabela de preços atualizada',
+      'Novos valores de carros, Uber e motos já estão ativos no app.'
+    );
+  };
+
+  const openPriceEditor = (tab: PricingEditorTab) => {
+    setPricingEditorTab(tab);
+    setActiveSection('planos');
+    window.setTimeout(() => {
+      document
+        .getElementById('tabela-precos-adm')
+        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
+  };
+
   const handleCreateUberGroup = (
     draft: Omit<
       UberPartnerGroup,
@@ -2516,6 +2596,7 @@ export default function App() {
       ...fallbackSeed.financialSettings,
       ...(publicPortalMeta?.financialSettings ?? {}),
     };
+    const pubServicePricing = mergeServicePricing(publicPortalMeta?.servicePricing);
 
     if (!publicSession) {
       return (
@@ -2546,6 +2627,56 @@ export default function App() {
       depositPaymentMethod?: PaymentMethod;
     }) => {
       try {
+        const useAutoPix =
+          mercadoPagoConfigured &&
+          !booking.coveredByPlan &&
+          booking.price > 0 &&
+          booking.depositPaymentMethod === 'PIX';
+
+        if (useAutoPix) {
+          const pixRes = await fetch('/api/public/payments/mercadopago/pix', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              customerId: pubCustomer.id,
+              phone: publicSession.phone,
+              plate: publicSession.plate,
+              service: booking.service,
+              price: booking.price,
+              date: booking.date,
+              time: booking.time,
+              notes: booking.notes,
+              bookingSource: booking.bookingSource,
+            }),
+          });
+          const pixBody = (await pixRes.json().catch(() => ({}))) as Partial<ActiveMercadoPagoPix> & {
+            error?: string;
+          };
+          if (!pixRes.ok || !pixBody.paymentId) {
+            showToast(
+              'Não foi possível gerar o PIX',
+              pixBody.error ?? 'Tente novamente em instantes.'
+            );
+            return;
+          }
+          setActivePixPayment({
+            paymentId: pixBody.paymentId,
+            amount: pixBody.amount ?? Number((booking.price * 0.5).toFixed(2)),
+            remainingAmount:
+              pixBody.remainingAmount ?? Number((booking.price * 0.5).toFixed(2)),
+            totalPrice: pixBody.totalPrice ?? booking.price,
+            service: pixBody.service ?? booking.service,
+            date: pixBody.date ?? booking.date,
+            time: pixBody.time ?? booking.time,
+            arrivalDeadlineTime: pixBody.arrivalDeadlineTime ?? booking.time,
+            qrCode: pixBody.qrCode ?? '',
+            qrCodeBase64: pixBody.qrCodeBase64 ?? '',
+            ticketUrl: pixBody.ticketUrl,
+            expiresAt: pixBody.expiresAt,
+          });
+          return;
+        }
+
         const res = await fetch('/api/public/appointments', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -2625,6 +2756,7 @@ export default function App() {
             }
             loyaltySettings={pubLoyalty}
             financialSettings={pubFinancial}
+            servicePricing={pubServicePricing}
             onBookClubAppointment={(input) =>
               void submitPublicBooking({
                 service: input.service,
@@ -2786,6 +2918,31 @@ export default function App() {
             canEdit={false}
             onClose={() => setActiveReceiptModal(null)}
             onSave={() => undefined}
+          />
+        )}
+
+        {activePixPayment && (
+          <MercadoPagoPixModal
+            pix={activePixPayment}
+            auth={{
+              customerId: pubCustomer.id,
+              phone: publicSession.phone,
+              plate: publicSession.plate,
+            }}
+            onApproved={(appointment) => {
+              setPublicSession((prev) => {
+                if (!prev) return prev;
+                const exists = prev.appointments.some((a) => a.id === appointment.id);
+                return exists
+                  ? prev
+                  : { ...prev, appointments: [appointment, ...prev.appointments] };
+              });
+              showToast(
+                'Sinal de 50% confirmado!',
+                `${appointment.service} em ${formatDateBR(appointment.date)} às ${appointment.time}.`
+              );
+            }}
+            onClose={() => setActivePixPayment(null)}
           />
         )}
 
@@ -3075,6 +3232,7 @@ export default function App() {
               radarPositions={data.radarPositions}
               loyaltySettings={data.loyaltySettings}
               financialSettings={data.financialSettings}
+              servicePricing={data.servicePricing}
               onBookClubAppointment={handleBookClubAppointment}
               onBookMoto={handleBookMoto}
               onCreateWalkInOrder={handleCreateWalkInOrder}
@@ -3170,6 +3328,7 @@ export default function App() {
                   proximityConfig={data.proximityConfig}
                   loyaltySettings={data.loyaltySettings}
                   financialSettings={data.financialSettings}
+                  servicePricing={data.servicePricing}
                   themePalette={themePalette}
                   isCreateModalOpen={createApptModalOpen}
                   onOpenCreateModal={() => setCreateApptModalOpen(true)}
@@ -3194,6 +3353,7 @@ export default function App() {
                   extraServices={data.extraServices}
                   proximityConfig={data.proximityConfig}
                   financialSettings={data.financialSettings}
+                  servicePricing={data.servicePricing}
                   themePalette={themePalette}
                   onCreateWalkInOrder={handleCreateWalkInOrder}
                   onCreateExtraService={handleCreateExtraService}
@@ -3202,6 +3362,7 @@ export default function App() {
                   onOpenScanner={() => setScannerModalOpen(true)}
                   onOpenQrCard={(customerId) => setActiveQrCardCustomerId(customerId)}
                   onNavigateToPlans={() => setActiveSection('planos')}
+                  onEditPrices={() => openPriceEditor('carros')}
                 />
               )}
 
@@ -3210,6 +3371,7 @@ export default function App() {
                   mode="adm"
                   customers={data.customers}
                   extraServices={data.extraServices}
+                  servicePricing={data.servicePricing}
                   themePalette={themePalette}
                   onOpenWalkIn={() => setActiveSection('avulso')}
                   onOpenUber={() => setActiveSection('uber')}
@@ -3224,6 +3386,7 @@ export default function App() {
                   extraServices={data.extraServices}
                   proximityConfig={data.proximityConfig}
                   financialSettings={data.financialSettings}
+                  servicePricing={data.servicePricing}
                   themePalette={themePalette}
                   uberGroups={data.uberGroups}
                   onCreateWalkInOrder={handleCreateWalkInOrder}
@@ -3231,6 +3394,7 @@ export default function App() {
                   onOpenScanner={() => setScannerModalOpen(true)}
                   onOpenQrCard={(customerId) => setActiveQrCardCustomerId(customerId)}
                   onOpenCategories={() => setActiveSection('categorias')}
+                  onEditPrices={() => openPriceEditor('uber')}
                   onCreateUberGroup={handleCreateUberGroup}
                   onUpdateUberGroup={handleUpdateUberGroup}
                   onDeleteUberGroup={handleDeleteUberGroup}
@@ -3246,9 +3410,11 @@ export default function App() {
                   appointments={data.appointments}
                   proximityConfig={data.proximityConfig}
                   financialSettings={data.financialSettings}
+                  servicePricing={data.servicePricing}
                   themePalette={themePalette}
                   onBookMoto={handleBookMoto}
                   onOpenReceipt={handleOpenOrCreateReceipt}
+                  onEditPrices={() => openPriceEditor('motos')}
                 />
               )}
 
@@ -3259,6 +3425,7 @@ export default function App() {
                   plans={data.plans}
                   loyaltySettings={data.loyaltySettings}
                   proximityConfig={data.proximityConfig}
+                  servicePricing={data.servicePricing}
                   themePalette={themePalette}
                   onCreateCustomer={handleCreateCustomer}
                   onUpdateCustomer={handleUpdateCustomer}
@@ -3294,10 +3461,13 @@ export default function App() {
                   customers={data.customers}
                   proximityConfig={data.proximityConfig}
                   financialSettings={data.financialSettings}
+                  servicePricing={data.servicePricing}
                   activeScreenTheme={data.activeScreenTheme}
                   themePalette={themePalette}
+                  initialPricingTab={pricingEditorTab}
                   onSelectScreenTheme={handleSelectScreenTheme}
                   onUpdatePlan={handleUpdatePlan}
+                  onUpdateServicePricing={handleUpdateServicePricing}
                   onAssignCustomerPlan={handleAssignCustomerPlan}
                   onLogWhatsApp={logWhatsApp}
                 />

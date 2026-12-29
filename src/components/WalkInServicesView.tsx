@@ -15,7 +15,7 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
-import { SERVICE_OPTIONS } from '../data/seed';
+import { DEFAULT_SERVICE_PRICING } from '../data/seed';
 import type {
   Appointment,
   Customer,
@@ -23,6 +23,7 @@ import type {
   FinancialSettings,
   PaymentMethod,
   ProximityConfig,
+  ServicePricingConfig,
   ServiceReceiptItem,
   VehicleCategory,
 } from '../types/lavajato';
@@ -76,6 +77,7 @@ interface WalkInServicesViewProps {
   extraServices: ExtraService[];
   proximityConfig: ProximityConfig;
   financialSettings?: FinancialSettings;
+  servicePricing?: ServicePricingConfig;
   themePalette: ScreenThemePalette;
   onCreateWalkInOrder: (payload: WalkInOrderPayload) => void;
   onCreateExtraService?: (input: Omit<ExtraService, 'id'>) => void;
@@ -84,6 +86,7 @@ interface WalkInServicesViewProps {
   onOpenScanner?: () => void;
   onOpenQrCard?: (customerId: string) => void;
   onNavigateToPlans?: () => void;
+  onEditPrices?: () => void;
 }
 
 const WALK_IN_PAYMENT_METHODS: PaymentMethod[] = [
@@ -101,6 +104,7 @@ export function WalkInServicesView({
   extraServices,
   proximityConfig,
   financialSettings,
+  servicePricing = DEFAULT_SERVICE_PRICING,
   themePalette,
   onCreateWalkInOrder,
   onCreateExtraService,
@@ -109,9 +113,16 @@ export function WalkInServicesView({
   onOpenScanner,
   onOpenQrCard,
   onNavigateToPlans,
+  onEditPrices,
 }: WalkInServicesViewProps) {
   const isAdm = mode === 'adm';
-  const [selectedWashId, setSelectedWashId] = useState<string>(SERVICE_OPTIONS[1].id);
+  const serviceOptions =
+    servicePricing.carWashes.length > 0
+      ? servicePricing.carWashes
+      : DEFAULT_SERVICE_PRICING.carWashes;
+  const [selectedWashId, setSelectedWashId] = useState<string>(
+    serviceOptions[1]?.id ?? serviceOptions[0].id
+  );
   const [selectedExtraIds, setSelectedExtraIds] = useState<string[]>([]);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('PIX');
   const [notes, setNotes] = useState('');
@@ -184,7 +195,7 @@ export function WalkInServicesView({
   const selectedWash =
     selectedWashId === 'none'
       ? null
-      : (SERVICE_OPTIONS.find((s) => s.id === selectedWashId) ?? null);
+      : (serviceOptions.find((s) => s.id === selectedWashId) ?? serviceOptions[0] ?? null);
 
   const selectedExtras = extraServices.filter(
     (e) => selectedExtraIds.includes(e.id) && (isAdm || e.active)
@@ -530,21 +541,32 @@ export function WalkInServicesView({
                   Atendimento único para <strong className="text-slate-700">{categoryMeta.shortLabel}</strong> sem assinatura mensal.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setSelectedWashId('none')}
-                className={`text-xs font-semibold cursor-pointer ${
-                  selectedWashId === 'none'
-                    ? themePalette.accentText
-                    : 'text-slate-500 hover:text-slate-800'
-                }`}
-              >
-                {selectedWashId === 'none' ? 'Somente extras ✓' : 'Só extras'}
-              </button>
+              <div className="flex items-center gap-3">
+                {isAdm && onEditPrices && (
+                  <button
+                    type="button"
+                    onClick={onEditPrices}
+                    className="text-xs font-semibold text-slate-900 underline hover:text-slate-700 cursor-pointer"
+                  >
+                    Editar preços
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSelectedWashId('none')}
+                  className={`text-xs font-semibold cursor-pointer ${
+                    selectedWashId === 'none'
+                      ? themePalette.accentText
+                      : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  {selectedWashId === 'none' ? 'Somente extras ✓' : 'Só extras'}
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {SERVICE_OPTIONS.map((opt) => {
+              {serviceOptions.map((opt) => {
                 const selected = selectedWashId === opt.id;
                 const adjusted = getAdjustedPrice(opt.price);
                 return (

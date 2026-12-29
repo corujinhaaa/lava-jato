@@ -14,7 +14,11 @@ export type SyncCollectionKey =
   | 'plans'
   | 'templates';
 
-export type SyncSettingsKey = 'loyaltySettings' | 'proximityConfig' | 'financialSettings';
+export type SyncSettingsKey =
+  | 'loyaltySettings'
+  | 'proximityConfig'
+  | 'financialSettings'
+  | 'servicePricing';
 
 export type SyncOp =
   | { kind: 'upsert'; collection: SyncCollectionKey; item: Record<string, unknown> }
@@ -45,6 +49,7 @@ const SETTINGS_KEYS: SyncSettingsKey[] = [
   'loyaltySettings',
   'proximityConfig',
   'financialSettings',
+  'servicePricing',
 ];
 
 /** Compute minimal record-level diff ops between two AppData snapshots */

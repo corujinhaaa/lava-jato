@@ -15,10 +15,11 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
-import { SERVICE_OPTIONS } from '../data/seed';
+import { DEFAULT_SERVICE_PRICING } from '../data/seed';
 import type {
   Appointment,
   Customer,
+  ServicePricingConfig,
   LoyaltySettings,
   NotificationLog,
   PlanTierId,
@@ -53,6 +54,7 @@ interface CustomersViewProps {
   plans: SubscriptionPlan[];
   loyaltySettings: LoyaltySettings;
   proximityConfig: ProximityConfig;
+  servicePricing?: ServicePricingConfig;
   themePalette: ScreenThemePalette;
   onCreateCustomer: (
     input: Omit<Customer, 'id' | 'createdAt' | 'totalWashes' | 'rewardsRedeemed'>
@@ -69,6 +71,7 @@ export function CustomersView({
   plans,
   loyaltySettings,
   proximityConfig,
+  servicePricing = DEFAULT_SERVICE_PRICING,
   themePalette,
   onCreateCustomer,
   onUpdateCustomer,
@@ -76,6 +79,10 @@ export function CustomersView({
   onAddStamp,
   onLogWhatsApp,
 }: CustomersViewProps) {
+  const serviceOptions =
+    servicePricing.carWashes.length > 0
+      ? servicePricing.carWashes
+      : DEFAULT_SERVICE_PRICING.carWashes;
   const [search, setSearch] = useState('');
   const [planFilter, setPlanFilter] = useState<'todos' | PlanTierId | 'avulso' | 'resgate'>('todos');
   const [selectedId, setSelectedId] = useState<string | null>(customers[0]?.id ?? null);
@@ -839,7 +846,7 @@ export function CustomersView({
                       <p className="text-[11px] opacity-80 mt-0.5">
                         Tabela correta para{' '}
                         <strong>{getVehicleCategoryMeta(vehicleCategory).shortLabel}</strong>:{' '}
-                        {SERVICE_OPTIONS.slice(0, 3)
+                        {serviceOptions.slice(0, 3)
                           .map(
                             (opt) =>
                               `${opt.name.replace('Lavagem ', '')}: ${formatCurrencyBRL(

@@ -16,7 +16,11 @@ export type CollectionKey =
   | 'plans'
   | 'templates';
 
-export type SettingsKey = 'loyaltySettings' | 'proximityConfig' | 'financialSettings';
+export type SettingsKey =
+  | 'loyaltySettings'
+  | 'proximityConfig'
+  | 'financialSettings'
+  | 'servicePricing';
 
 export interface StoredDatabaseSnapshot {
   updatedAt: string;
@@ -72,6 +76,7 @@ const SETTINGS_KEYS: SettingsKey[] = [
   'loyaltySettings',
   'proximityConfig',
   'financialSettings',
+  'servicePricing',
 ];
 
 function isValidEntityObject(value: unknown): value is Record<string, unknown> {
@@ -295,6 +300,22 @@ export class LavaJatoSqliteDb {
         id INTEGER PRIMARY KEY CHECK (id = 1),
         salt TEXT NOT NULL,
         hash TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS pending_pix_payments (
+        payment_id TEXT PRIMARY KEY,
+        customer_id TEXT NOT NULL,
+        expected_amount REAL NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        appointment_payload_json TEXT NOT NULL,
+        appointment_id TEXT,
+        qr_code TEXT,
+        qr_code_base64 TEXT,
+        ticket_url TEXT,
+        expires_at TEXT,
+        approved_at TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -947,6 +968,7 @@ export class LavaJatoSqliteDb {
     proximityConfig: Record<string, unknown> | null;
     loyaltySettings: Record<string, unknown> | null;
     financialSettings: Record<string, unknown>;
+    servicePricing: Record<string, unknown> | null;
   } {
     if (!this.isInitialized()) {
       return {
@@ -958,6 +980,7 @@ export class LavaJatoSqliteDb {
         proximityConfig: null,
         loyaltySettings: null,
         financialSettings: { defaultPaymentMethod: 'PIX' },
+        servicePricing: null,
       };
     }
 
@@ -969,18 +992,34 @@ export class LavaJatoSqliteDb {
     };
 
     const rawFin = readSetting('financialSettings');
+    const rawAccepted =
+      isValidEntityObject(rawFin) && isValidEntityObject(rawFin.acceptedMethods)
+        ? rawFin.acceptedMethods
+        : null;
     const safeFin: Record<string, unknown> = isValidEntityObject(rawFin)
       ? {
           pixKeyType: rawFin.pixKeyType ?? 'Telefone',
           pixKey: typeof rawFin.pixKey === 'string' ? rawFin.pixKey : '',
-          pixHolderName: typeof rawFin.pixHolderName === 'string' ? rawFin.pixHolderName : '',
-          pixCity: typeof rawFin.pixCity === 'string' ? rawFin.pixCity : '',
+          pixReceiverName:
+            typeof rawFin.pixReceiverName === 'string' ? rawFin.pixReceiverName : '',
           defaultPaymentMethod: rawFin.defaultPaymentMethod ?? 'PIX',
+          ...(rawAccepted
+            ? {
+                acceptedMethods: {
+                  pix: rawAccepted.pix !== false,
+                  creditCard: rawAccepted.creditCard !== false,
+                  debitCard: rawAccepted.debitCard !== false,
+                  cash: rawAccepted.cash !== false,
+                  clubPlan: rawAccepted.clubPlan !== false,
+                },
+              }
+            : {}),
         }
       : { defaultPaymentMethod: 'PIX' };
 
     const prox = readSetting('proximityConfig');
     const loy = readSetting('loyaltySettings');
+    const pricing = readSetting('servicePricing');
 
     return {
       initialized: true,
@@ -991,6 +1030,7 @@ export class LavaJatoSqliteDb {
       proximityConfig: isValidEntityObject(prox) ? prox : null,
       loyaltySettings: isValidEntityObject(loy) ? loy : null,
       financialSettings: safeFin,
+      servicePricing: isValidEntityObject(pricing) ? pricing : null,
     };
   }
 
@@ -1059,6 +1099,222 @@ export class LavaJatoSqliteDb {
     return this.runInTransaction(() => {
       this.upsertCollectionRowInternal('appointments', appointment);
       return this.touchUpdatedAt();
+    });
+  }
+
+  public createPendingPixPayment(input: {
+    paymentId: string;
+    customerId: string;
+    expectedAmount: number;
+    appointmentPayload: Record<string, unknown>;
+    qrCode: string;
+    qrCodeBase64: string;
+    ticketUrl?: string;
+    expiresAt?: string;
+  }): void {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO pending_pix_payments (
+           payment_id, customer_id, expected_amount, status,
+           appointment_payload_json, qr_code, qr_code_base64, ticket_url,
+           expires_at, created_at, updated_at
+         ) VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        input.paymentId,
+        input.customerId,
+        Number(input.expectedAmount.toFixed(2)),
+        JSON.stringify(input.appointmentPayload),
+        input.qrCode,
+        input.qrCodeBase64,
+        input.ticketUrl ?? null,
+        input.expiresAt ?? null,
+        now,
+        now
+      );
+  }
+
+  public getPendingPixPayment(paymentId: string): {
+    paymentId: string;
+    customerId: string;
+    expectedAmount: number;
+    status: string;
+    appointmentPayload: Record<string, unknown> | null;
+    appointmentId: string | null;
+    qrCode: string;
+    qrCodeBase64: string;
+    ticketUrl: string | null;
+    expiresAt: string | null;
+    approvedAt: string | null;
+  } | null {
+    const row = this.db
+      .prepare(
+        `SELECT payment_id, customer_id, expected_amount, status,
+                appointment_payload_json, appointment_id, qr_code, qr_code_base64,
+                ticket_url, expires_at, approved_at
+         FROM pending_pix_payments
+         WHERE payment_id = ?`
+      )
+      .get(paymentId) as
+      | {
+          payment_id: string;
+          customer_id: string;
+          expected_amount: number;
+          status: string;
+          appointment_payload_json: string;
+          appointment_id: string | null;
+          qr_code: string | null;
+          qr_code_base64: string | null;
+          ticket_url: string | null;
+          expires_at: string | null;
+          approved_at: string | null;
+        }
+      | undefined;
+    if (!row) return null;
+    const parsed = parseJsonSafe<unknown>(row.appointment_payload_json, null);
+    return {
+      paymentId: row.payment_id,
+      customerId: row.customer_id,
+      expectedAmount: Number(row.expected_amount),
+      status: row.status,
+      appointmentPayload: isValidEntityObject(parsed) ? parsed : null,
+      appointmentId: row.appointment_id,
+      qrCode: row.qr_code ?? '',
+      qrCodeBase64: row.qr_code_base64 ?? '',
+      ticketUrl: row.ticket_url,
+      expiresAt: row.expires_at,
+      approvedAt: row.approved_at,
+    };
+  }
+
+  public markPendingPixStatus(paymentId: string, status: string): void {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `UPDATE pending_pix_payments
+         SET status = ?, updated_at = ?
+         WHERE payment_id = ? AND status != 'approved'`
+      )
+      .run(status, now, paymentId);
+  }
+
+  public finalizeApprovedPixPayment(input: {
+    paymentId: string;
+    approvedAmount: number;
+    approvedAt?: string;
+    appointmentId: string;
+    financialEntryId: string;
+  }): {
+    ok: boolean;
+    alreadyFinalized: boolean;
+    reason?: 'not_found' | 'amount_mismatch' | 'invalid_payload';
+    appointment: Record<string, unknown> | null;
+    updatedAt: string | null;
+  } {
+    return this.runInTransaction(() => {
+      const existing = this.getPendingPixPayment(input.paymentId);
+      if (!existing) {
+        return {
+          ok: false,
+          alreadyFinalized: false,
+          reason: 'not_found',
+          appointment: null,
+          updatedAt: null,
+        };
+      }
+      if (existing.status === 'approved' && existing.appointmentId) {
+        const apptRow = this.db
+          .prepare('SELECT data_json FROM appointments WHERE id = ?')
+          .get(existing.appointmentId) as { data_json?: string } | undefined;
+        const appt = apptRow?.data_json
+          ? parseJsonSafe<Record<string, unknown> | null>(apptRow.data_json, null)
+          : null;
+        return {
+          ok: true,
+          alreadyFinalized: true,
+          appointment: appt,
+          updatedAt: this.getUpdatedAt(),
+        };
+      }
+      if (input.approvedAmount + 0.01 < existing.expectedAmount) {
+        return {
+          ok: false,
+          alreadyFinalized: false,
+          reason: 'amount_mismatch',
+          appointment: null,
+          updatedAt: null,
+        };
+      }
+      if (!existing.appointmentPayload) {
+        return {
+          ok: false,
+          alreadyFinalized: false,
+          reason: 'invalid_payload',
+          appointment: null,
+          updatedAt: null,
+        };
+      }
+
+      const now = input.approvedAt || new Date().toISOString();
+      const appointment: Record<string, unknown> = {
+        ...existing.appointmentPayload,
+        id: input.appointmentId,
+        status: 'Confirmado',
+        depositRequired: true,
+        depositPercent: 50,
+        depositAmount: existing.expectedAmount,
+        depositPaid: true,
+        depositPaymentMethod: 'PIX',
+        depositPaidAt: now,
+        mercadoPagoPaymentId: input.paymentId,
+        createdAt: now,
+      };
+      this.upsertCollectionRowInternal('appointments', appointment);
+
+      const dateStr =
+        typeof appointment.date === 'string' ? appointment.date : getBrazilDateStamp();
+      const timeStr = typeof appointment.time === 'string' ? appointment.time : '';
+      const serviceStr =
+        typeof appointment.service === 'string' ? appointment.service : 'Serviço';
+      const customerName =
+        typeof appointment.customerName === 'string' ? appointment.customerName : 'Cliente';
+
+      const finEntry: Record<string, unknown> = {
+        id: input.financialEntryId,
+        type: 'entrada',
+        category: 'Sinal de Agendamento (50%)',
+        description: `Sinal 50% PIX (Mercado Pago #${input.paymentId}) — ${customerName} · ${serviceStr}${timeStr ? ` (${timeStr})` : ''}`,
+        amount: existing.expectedAmount,
+        date: getBrazilDateStamp(),
+        paymentMethod: 'PIX',
+        status: 'pago',
+        customerId: existing.customerId,
+        customerName,
+        referenceId: input.appointmentId,
+        notes: `Agendado para ${dateStr}${timeStr ? ` às ${timeStr}` : ''} · Confirmado automaticamente pelo Mercado Pago.`,
+        createdAt: now,
+      };
+      this.upsertCollectionRowInternal('financialEntries', finEntry);
+
+      this.db
+        .prepare(
+          `UPDATE pending_pix_payments
+           SET status = 'approved',
+               appointment_id = ?,
+               approved_at = ?,
+               updated_at = ?
+           WHERE payment_id = ?`
+        )
+        .run(input.appointmentId, now, now, input.paymentId);
+
+      const updatedAt = this.touchUpdatedAt();
+      return {
+        ok: true,
+        alreadyFinalized: false,
+        appointment,
+        updatedAt,
+      };
     });
   }
 

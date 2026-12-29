@@ -8,6 +8,7 @@ import type {
   PlanTierId,
   ProximityConfig,
   ScreenThemeId,
+  ServicePricingConfig,
   SubscriptionPlan,
 } from '../types/lavajato';
 import { buildWhatsAppUrl, formatCurrencyBRL } from '../utils/geo';
@@ -24,16 +25,20 @@ import {
 } from '../utils/plans';
 import { resolveCustomerVehicleCategory } from '../utils/vehicles';
 import { PaymentMethodSelector } from './ui/PaymentMethodSelector';
+import { ServicePricingEditor, type PricingEditorTab } from './ServicePricingEditor';
 
 interface PlansViewProps {
   plans: SubscriptionPlan[];
   customers: Customer[];
   proximityConfig: ProximityConfig;
   financialSettings?: FinancialSettings;
+  servicePricing: ServicePricingConfig;
   activeScreenTheme: ScreenThemeId;
   themePalette: ScreenThemePalette;
+  initialPricingTab?: PricingEditorTab;
   onSelectScreenTheme: (themeId: ScreenThemeId) => void;
   onUpdatePlan: (id: PlanTierId, next: Partial<SubscriptionPlan>) => void;
+  onUpdateServicePricing: (next: ServicePricingConfig) => void;
   onAssignCustomerPlan: (
     customerId: string,
     planId: PlanTierId | null,
@@ -54,10 +59,13 @@ export function PlansView({
   customers,
   proximityConfig,
   financialSettings,
+  servicePricing,
   activeScreenTheme,
   themePalette,
+  initialPricingTab,
   onSelectScreenTheme,
   onUpdatePlan,
+  onUpdateServicePricing,
   onAssignCustomerPlan,
   onLogWhatsApp,
 }: PlansViewProps) {
@@ -680,6 +688,15 @@ export function PlansView({
           </div>
         </div>
       )}
+
+      {/* Full Admin Price Tables (Carros, Uber, Motos) */}
+      <section id="tabela-precos-adm" className="pt-2">
+        <ServicePricingEditor
+          value={servicePricing}
+          onSave={onUpdateServicePricing}
+          initialTab={initialPricingTab ?? 'carros'}
+        />
+      </section>
     </div>
   );
 }

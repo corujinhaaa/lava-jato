@@ -6,6 +6,7 @@ import type {
   InventoryItem,
   InventoryMovement,
   ServiceOption,
+  ServicePricingConfig,
   ServiceReceiptItem,
   UberPartnerGroup,
 } from '../types/lavajato';
@@ -209,6 +210,59 @@ export const MOTO_WASH_TYPES: MotoWashType[] = [
   },
 ];
 
+export const DEFAULT_SERVICE_PRICING: ServicePricingConfig = {
+  carWashes: SERVICE_OPTIONS.map((opt) => ({ ...opt })),
+  uberStandardPrices: {
+    hatch: 25,
+    seda: 25,
+    suv: 40,
+    picape: 60,
+    grande: 60,
+  },
+  uberServices: [
+    {
+      id: 'uber-express',
+      name: 'Lavagem Padrão Uber',
+      description: 'Lavagem externa ágil conforme a categoria do veículo Uber.',
+      durationMinutes: 30,
+      basePrice: 0,
+    },
+    {
+      id: 'uber-completa',
+      name: 'Completa 5 Estrelas',
+      description: 'Lavagem padrão + aspiração interna, painel, vidros e odorizante suave.',
+      durationMinutes: 45,
+      basePrice: 20,
+    },
+    {
+      id: 'uber-higienizacao',
+      name: 'Completa + Oxi-sanitização (Anti-odor)',
+      description:
+        'Ideal após longos turnos: remove cheiros de comida, cigarro e ar-condicionado.',
+      durationMinutes: 60,
+      basePrice: 45,
+    },
+    {
+      id: 'uber-vip',
+      name: 'Pacote Executivo (Cera + Plásticos)',
+      description: 'Brilho de vitrine, revitalização de plásticos e limpeza interna impecável.',
+      durationMinutes: 75,
+      basePrice: 60,
+    },
+  ],
+  uberTierPrices: {
+    uberx: 119,
+    comfort: 169,
+    black: 249,
+  },
+  motoWashes: MOTO_WASH_TYPES.map((w) => ({ ...w, highlights: [...w.highlights] })),
+  motoSizeMultipliers: {
+    baixa: 1,
+    media: 1.2,
+    alta: 1.4,
+  },
+};
+
 export const DEFAULT_EXTRA_SERVICES: ExtraService[] = [
   {
     id: 'ext-bancos',
@@ -391,6 +445,7 @@ export function createSeedData(): AppData {
 
   return {
     activeScreenTheme: 'gestao',
+    servicePricing: DEFAULT_SERVICE_PRICING,
     plans: [
       {
         id: 'essencial',
@@ -407,8 +462,8 @@ export function createSeedData(): AppData {
         priorityDescription: 'Passa à frente de clientes avulsos na fila de lavagem e agenda.',
         durationDays: 30,
         nonCumulativeRule: 'Duração de 30 dias · Lavagens não acumulam de um dia para o outro',
-        washesPerMonthLabel: '2 lavagens externas / 30 dias',
-        maxWashesPerMonth: 2,
+        washesPerMonthLabel: '4 lavagens / mês (1 por semana)',
+        maxWashesPerMonth: 4,
         includesInterior: false,
         includesWax: true,
         includesLeatherOzone: false,
@@ -417,7 +472,8 @@ export function createSeedData(): AppData {
         partnerClubAccess: 'Básico',
         guestPassPerMonth: 0,
         features: [
-          '2 lavagens externas com cera líquida (ciclo de 30 dias)',
+          '4 lavagens por mês (1 por semana · ciclo de 30 dias)',
+          '5% de desconto em serviços extras',
           'Aspiração rápida de tapetes e painel',
           'Lavagens não se acumulam de um dia para o outro',
           'Tela exclusiva em Azul Oceano no aplicativo',
@@ -441,8 +497,8 @@ export function createSeedData(): AppData {
         priorityDescription: 'Alta prioridade nos agendamentos pelo clube e fila de box.',
         durationDays: 30,
         nonCumulativeRule: 'Duração de 30 dias · Lavagens não acumulam de um dia para o outro',
-        washesPerMonthLabel: '4 lavagens completas / 30 dias',
-        maxWashesPerMonth: 4,
+        washesPerMonthLabel: '8 lavagens / mês (2 por semana)',
+        maxWashesPerMonth: 8,
         includesInterior: true,
         includesWax: true,
         includesLeatherOzone: false,
@@ -451,7 +507,7 @@ export function createSeedData(): AppData {
         partnerClubAccess: 'Completo',
         guestPassPerMonth: 0,
         features: [
-          '4 lavagens completas (interna + externa + pretinho em 30 dias)',
+          '8 lavagens mensais (2 por semana · ciclo de 30 dias)',
           'Proteção UV em plásticos internos e vidros',
           'Lavagens não se acumulam de um dia para o outro',
           'Tela exclusiva em Verde Esmeralda no aplicativo',
@@ -474,7 +530,7 @@ export function createSeedData(): AppData {
         priorityDescription: 'Prioridade absoluta na lavagem, boxes e horários.',
         durationDays: 30,
         nonCumulativeRule: 'Duração de 30 dias · Lavagens não acumulam de um dia para o outro',
-        washesPerMonthLabel: 'Até 1 lavagem/dia (30 dias)',
+        washesPerMonthLabel: 'Lavagem simples ilimitada + 1/sem com cera',
         maxWashesPerMonth: null,
         includesInterior: true,
         includesWax: true,
@@ -484,7 +540,8 @@ export function createSeedData(): AppData {
         partnerClubAccess: 'VIP + Convidado',
         guestPassPerMonth: 1,
         features: [
-          'Até 1 lavagem completa por dia (ciclo de 30 dias)',
+          'Lavagem simples ilimitada (ciclo de 30 dias)',
+          '1 lavagem por semana com cera',
           'Hidratação de couro e oxi-sanitização mensal',
           'Lavagens não se acumulam de um dia para o outro',
           'Tela exclusiva em Preto & Dourado VIP no aplicativo',

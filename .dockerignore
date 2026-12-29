@@ -1,0 +1,12 @@
+node_modules
+dist
+dist-server
+data
+.env
+.env.local
+.git
+.gitignore
+*.log
+*.bat
+*.sh
+COMO-RODAR-NO-PC.md

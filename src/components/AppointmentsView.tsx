@@ -18,7 +18,7 @@ import {
   UserX,
   X,
 } from 'lucide-react';
-import { SERVICE_OPTIONS, TIME_SLOTS } from '../data/seed';
+import { DEFAULT_SERVICE_PRICING, TIME_SLOTS } from '../data/seed';
 import type {
   Appointment,
   AppointmentStatus,
@@ -29,6 +29,7 @@ import type {
   NotificationLog,
   PaymentMethod,
   ProximityConfig,
+  ServicePricingConfig,
   ServiceReceipt,
   SubscriptionPlan,
 } from '../types/lavajato';
@@ -66,6 +67,7 @@ interface AppointmentsViewProps {
   proximityConfig: ProximityConfig;
   loyaltySettings: LoyaltySettings;
   financialSettings?: FinancialSettings;
+  servicePricing?: ServicePricingConfig;
   themePalette: ScreenThemePalette;
   isCreateModalOpen: boolean;
   onCloseCreateModal: () => void;
@@ -170,6 +172,7 @@ export function AppointmentsView({
   proximityConfig,
   loyaltySettings,
   financialSettings,
+  servicePricing = DEFAULT_SERVICE_PRICING,
   themePalette,
   isCreateModalOpen,
   onCloseCreateModal,
@@ -184,6 +187,11 @@ export function AppointmentsView({
   onDeleteAppointment,
   onLogWhatsApp,
 }: AppointmentsViewProps) {
+  const serviceOptions =
+    servicePricing.carWashes.length > 0
+      ? servicePricing.carWashes
+      : DEFAULT_SERVICE_PRICING.carWashes;
+  const defaultServiceOpt = serviceOptions[1] ?? serviceOptions[0];
   const today = formatTodayISO();
   const todayParts = parseISOParts(today);
   const [viewMode, setViewMode] = useState<'calendario' | 'lista'>('calendario');
@@ -200,8 +208,8 @@ export function AppointmentsView({
 
   // Form state
   const [customerId, setCustomerId] = useState(customers[0]?.id ?? '');
-  const [service, setService] = useState(SERVICE_OPTIONS[1].name);
-  const [price, setPrice] = useState(SERVICE_OPTIONS[1].price);
+  const [service, setService] = useState(defaultServiceOpt.name);
+  const [price, setPrice] = useState(defaultServiceOpt.price);
   const [date, setDate] = useState(today);
   const [time, setTime] = useState('10:00');
   const [status, setStatus] = useState<AppointmentStatus>('Confirmado');
@@ -345,7 +353,7 @@ export function AppointmentsView({
   const selectedFormCategory = resolveCustomerVehicleCategory(selectedFormCustomer);
   const selectedFormCategoryMeta = getVehicleCategoryMeta(selectedFormCategory);
   const selectedFormServiceOpt =
-    SERVICE_OPTIONS.find((s) => s.name === service) ?? SERVICE_OPTIONS[1];
+    serviceOptions.find((s) => s.name === service) ?? defaultServiceOpt;
   const formBaseVehiclePrice = calcVehiclePrice(
     selectedFormServiceOpt.price,
     selectedFormCategory
@@ -365,7 +373,7 @@ export function AppointmentsView({
     const targetDate = prefillDate ?? (viewMode === 'calendario' ? selectedDay : today);
     const first = customers[0];
     const firstCat = resolveCustomerVehicleCategory(first);
-    const baseVehiclePrice = calcVehiclePrice(SERVICE_OPTIONS[1].price, firstCat);
+    const baseVehiclePrice = calcVehiclePrice(defaultServiceOpt.price, firstCat);
     const discount = getClubSecondWashDiscountInfo({
       customer: first,
       dateISO: targetDate,
@@ -374,7 +382,7 @@ export function AppointmentsView({
     });
     setEditingId(null);
     setCustomerId(first?.id ?? '');
-    setService(SERVICE_OPTIONS[1].name);
+    setService(defaultServiceOpt.name);
     setPrice(discount.eligible ? discount.finalPrice : baseVehiclePrice);
     setDate(targetDate);
     setTime('10:00');
@@ -412,7 +420,7 @@ export function AppointmentsView({
     const c = customers.find((item) => item.id === nextId);
     if (c && !editingId) {
       const cat = resolveCustomerVehicleCategory(c);
-      const opt = SERVICE_OPTIONS.find((s) => s.name === service);
+      const opt = serviceOptions.find((s) => s.name === service);
       const baseVehiclePrice = opt ? calcVehiclePrice(opt.price, cat) : price;
       const discount = getClubSecondWashDiscountInfo({
         customer: c,
@@ -443,7 +451,7 @@ export function AppointmentsView({
 
   const handleSelectService = (serviceName: string) => {
     setService(serviceName);
-    const opt = SERVICE_OPTIONS.find((s) => s.name === serviceName);
+    const opt = serviceOptions.find((s) => s.name === serviceName);
     if (opt) {
       const baseVehiclePrice = calcVehiclePrice(opt.price, selectedFormCategory);
       const discount = getClubSecondWashDiscountInfo({
@@ -1346,7 +1354,7 @@ export function AppointmentsView({
                     onChange={(e) => handleSelectService(e.target.value)}
                     className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
                   >
-                    {SERVICE_OPTIONS.map((opt) => (
+                    {serviceOptions.map((opt) => (
                       <option key={opt.id} value={opt.name}>
                         {opt.name} ({formatCurrencyBRL(calcVehiclePrice(opt.price, selectedFormCategory))})
                       </option>

@@ -384,6 +384,36 @@ export interface UberPartnerGroup {
   createdAt: string;
 }
 
+export type UberTierId = 'uberx' | 'comfort' | 'black';
+
+export type MotoSizeId = 'baixa' | 'media' | 'alta';
+
+export interface UberServicePricing {
+  id: string;
+  name: string;
+  description: string;
+  durationMinutes: number;
+  basePrice: number;
+}
+
+export interface MotoWashPricing {
+  id: 'simples' | 'detalhada' | 'premium';
+  name: string;
+  tagline: string;
+  durationMinutes: number;
+  basePrice: number;
+  highlights: string[];
+}
+
+export interface ServicePricingConfig {
+  carWashes: ServiceOption[];
+  uberStandardPrices: Record<VehicleCategory, number>;
+  uberServices: UberServicePricing[];
+  uberTierPrices: Record<UberTierId, number>;
+  motoWashes: MotoWashPricing[];
+  motoSizeMultipliers: Record<MotoSizeId, number>;
+}
+
 export interface AppData {
   customers: Customer[];
   appointments: Appointment[];
@@ -398,6 +428,7 @@ export interface AppData {
   extraServices: ExtraService[];
   financialEntries: FinancialEntry[];
   financialSettings: FinancialSettings;
+  servicePricing: ServicePricingConfig;
   inventoryItems: InventoryItem[];
   inventoryMovements: InventoryMovement[];
   uberGroups: UberPartnerGroup[];
